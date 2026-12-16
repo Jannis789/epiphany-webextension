@@ -17,12 +17,15 @@ class EphyEventListener {
         return !!this.#listeners.find(l => l.callback === cb);
     }
 
-    #emit (...data) {
+    /* Note: these are intentionally public. The UI process dispatches
+     * events by evaluating `window.browser.<event>._emit(...)` in the
+     * extension views, which cannot reach private class methods. */
+    _emit (...data) {
         for (const listener of this.#listeners)
             listener.callback (...data);
     }
 
-    #emit_with_reply (message, sender, message_guid) {
+    _emit_with_reply (message, sender, message_guid) {
         let handled = false;
         const reply_callback = function (reply_message) {
             ephy_message ('runtime._sendMessageReply', [message_guid, reply_message]).catch(error_message => {
