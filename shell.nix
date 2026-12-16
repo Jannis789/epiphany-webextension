@@ -7,6 +7,17 @@
 #   webkitgtk-6.0 >= 2.53.90
 { pkgs ? import <nixpkgs> {} }:
 
+# WebKitGTK must be built with ENABLE_EXPERIMENTAL_FEATURES=ON, otherwise
+# ENABLE_WK_WEB_EXTENSIONS is off and WebKitWebExtension is a stub:
+# webkit_web_extension_new() returns NULL without setting a GError, so
+# Epiphany silently ends up with empty extension objects (no names, no
+# popups, no content scripts). nixpkgs exposes this via .override.
+let
+  webkitgtk-experimental = pkgs.webkitgtk_6_0.override {
+    enableExperimental = true;
+  };
+in
+
 pkgs.mkShell {
   packages = with pkgs; [
     # Build tooling
@@ -21,7 +32,7 @@ pkgs.mkShell {
     glib
     gtk4
     libadwaita
-    webkitgtk_6_0
+    webkitgtk-experimental
     libsoup_3
     json-glib
     libarchive
