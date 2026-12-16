@@ -99,6 +99,11 @@ window.browser.runtime = {
     getManifest: function () { return window.browser.extension.getManifest(); },
     onMessage: new EphyEventListener (),
     onConnect: new EphyEventListener (),
+    /* Lifecycle events. Epiphany never dispatches these, but extensions
+     * commonly register listeners for them unconditionally. */
+    onStartup: new EphyEventListener (),
+    onInstalled: new EphyEventListener (),
+    onUpdateAvailable: new EphyEventListener (),
     sendMessage: function (...args) {
         return ephy_message ('runtime.sendMessage', args);
     },
