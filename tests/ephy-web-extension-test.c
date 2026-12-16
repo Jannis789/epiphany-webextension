@@ -20,6 +20,10 @@
 
 #include "config.h"
 
+#include <gio/gio.h>
+#include <glib/gstdio.h>
+
+#include "ephy-file-helpers.h"
 #include "ephy-web-extension.h"
 
 static const struct {
@@ -51,6 +55,118 @@ test_ephy_invalid_command_parse (void)
   }
 }
 
+typedef struct {
+  GMainLoop *loop;
+  const char *expected_csp;
+  gboolean failed;
+} CspTest;
+
+static void
+load_cb (GObject      *source_object,
+         GAsyncResult *result,
+         gpointer      user_data)
+{
+  CspTest *test = user_data;
+  g_autoptr (GError) error = NULL;
+  g_autoptr (EphyWebExtension) web_extension = ephy_web_extension_load_finished (source_object, result, &error);
+
+  if (!web_extension) {
+    g_warning ("Failed to load test extension: %s", error ? error->message : "unknown error");
+    test->failed = TRUE;
+  } else {
+    g_assert_cmpstr (ephy_web_extension_get_content_security_policy (web_extension), ==, test->expected_csp);
+  }
+
+  g_main_loop_quit (test->loop);
+}
+
+static gboolean
+load_timeout_cb (gpointer user_data)
+{
+  CspTest *test = user_data;
+
+  test->failed = TRUE;
+  g_main_loop_quit (test->loop);
+  return G_SOURCE_REMOVE;
+}
+
+static void
+test_content_security_policy (const char *manifest,
+                              const char *expected_csp)
+{
+  g_autofree char *extension_dir = NULL;
+  g_autofree char *manifest_path = NULL;
+  g_autoptr (GFile) target = NULL;
+  g_autoptr (GFileInfo) info = NULL;
+  g_autoptr (GMainLoop) loop = NULL;
+  CspTest test = { NULL, expected_csp, FALSE };
+
+  extension_dir = g_dir_make_tmp ("ephy-web-extension-csp-test-XXXXXX", NULL);
+  g_assert_nonnull (extension_dir);
+
+  manifest_path = g_build_filename (extension_dir, "manifest.json", NULL);
+  g_assert_true (g_file_set_contents (manifest_path, manifest, -1, NULL));
+
+  target = g_file_new_for_path (extension_dir);
+  info = g_file_info_new ();
+  g_file_info_set_file_type (info, G_FILE_TYPE_DIRECTORY);
+
+  loop = g_main_loop_new (NULL, FALSE);
+  test.loop = loop;
+
+  g_timeout_add_seconds (5, load_timeout_cb, &test);
+
+  ephy_web_extension_load_async (target, info, NULL, load_cb, &test);
+  g_main_loop_run (loop);
+
+  g_assert_false (test.failed);
+}
+
+static void
+test_ephy_csp_mv3_object (void)
+{
+  /* Manifest V3: content_security_policy is an object; the extension pages
+   * policy must be taken from its extension_pages key. */
+  test_content_security_policy (
+      "{"
+      "\"manifest_version\": 3,"
+      "\"name\": \"csp-mv3\","
+      "\"version\": \"1.0\","
+      "\"content_security_policy\": {"
+      "  \"extension_pages\": \"script-src 'self' 'wasm-unsafe-eval'; object-src 'self';\","
+      "  \"content_scripts\": \"script-src 'self';\""
+      "}"
+      "}",
+      "script-src 'self' 'wasm-unsafe-eval'; object-src 'self';");
+}
+
+static void
+test_ephy_csp_mv2_string (void)
+{
+  /* Manifest V2: content_security_policy is a plain string. */
+  test_content_security_policy (
+      "{"
+      "\"manifest_version\": 2,"
+      "\"name\": \"csp-mv2\","
+      "\"version\": \"1.0\","
+      "\"content_security_policy\": \"script-src 'self'; object-src 'self';\""
+      "}",
+      "script-src 'self'; object-src 'self';");
+}
+
+static void
+test_ephy_csp_default (void)
+{
+  /* No content_security_policy at all: the default policy must be used. */
+  test_content_security_policy (
+      "{"
+      "\"manifest_version\": 3,"
+      "\"name\": \"csp-none\","
+      "\"version\": \"1.0\""
+      "}",
+      "script-src 'self'; object-src 'self';");
+}
+
 int
 main (int   argc,
       char *argv[])
@@ -59,7 +175,15 @@ main (int   argc,
 
   g_test_init (&argc, &argv, NULL);
 
+  if (!ephy_file_helpers_init (NULL, EPHY_FILE_HELPERS_TESTING_MODE | EPHY_FILE_HELPERS_ENSURE_EXISTS, NULL)) {
+    g_debug ("Something wrong happened with ephy_file_helpers_init()");
+    return -1;
+  }
+
   g_test_add_func ("/lib/ephy-web-extension/invalid_command_parse", test_ephy_invalid_command_parse);
+  g_test_add_func ("/lib/ephy-web-extension/csp/mv3-object", test_ephy_csp_mv3_object);
+  g_test_add_func ("/lib/ephy-web-extension/csp/mv2-string", test_ephy_csp_mv2_string);
+  g_test_add_func ("/lib/ephy-web-extension/csp/default", test_ephy_csp_default);
 
   ret = g_test_run ();
 
