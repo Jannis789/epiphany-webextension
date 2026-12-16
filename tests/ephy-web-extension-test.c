@@ -22,6 +22,7 @@
 
 #include <gio/gio.h>
 #include <glib/gstdio.h>
+#include <gdk-pixbuf/gdk-pixbuf.h>
 
 #include "ephy-file-helpers.h"
 #include "ephy-web-extension.h"
@@ -58,15 +59,18 @@ test_ephy_invalid_command_parse (void)
 typedef struct {
   GMainLoop *loop;
   const char *expected_csp;
+  const char *expected_name;
+  const char *expected_version;
+  gboolean expect_icon;
   gboolean failed;
-} CspTest;
+} LoadTest;
 
 static void
 load_cb (GObject      *source_object,
          GAsyncResult *result,
          gpointer      user_data)
 {
-  CspTest *test = user_data;
+  LoadTest *test = user_data;
   g_autoptr (GError) error = NULL;
   g_autoptr (EphyWebExtension) web_extension = ephy_web_extension_load_finished (source_object, result, &error);
 
@@ -74,7 +78,17 @@ load_cb (GObject      *source_object,
     g_warning ("Failed to load test extension: %s", error ? error->message : "unknown error");
     test->failed = TRUE;
   } else {
-    g_assert_cmpstr (ephy_web_extension_get_content_security_policy (web_extension), ==, test->expected_csp);
+    if (test->expected_csp)
+      g_assert_cmpstr (ephy_web_extension_get_content_security_policy (web_extension), ==, test->expected_csp);
+    if (test->expected_name)
+      g_assert_cmpstr (ephy_web_extension_get_name (web_extension), ==, test->expected_name);
+    if (test->expected_version)
+      g_assert_cmpstr (ephy_web_extension_get_version (web_extension), ==, test->expected_version);
+    if (test->expect_icon) {
+      g_autoptr (GdkPixbuf) icon = ephy_web_extension_get_icon (web_extension, 32);
+
+      g_assert_nonnull (icon);
+    }
   }
 
   g_main_loop_quit (test->loop);
@@ -83,29 +97,38 @@ load_cb (GObject      *source_object,
 static gboolean
 load_timeout_cb (gpointer user_data)
 {
-  CspTest *test = user_data;
+  LoadTest *test = user_data;
 
   test->failed = TRUE;
   g_main_loop_quit (test->loop);
   return G_SOURCE_REMOVE;
 }
 
+/* A 1x1 transparent PNG used as test icon. */
+static const char *test_icon_png_base64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+
 static void
-test_content_security_policy (const char *manifest,
-                              const char *expected_csp)
+test_load_extension (const char *manifest,
+                     LoadTest    test)
 {
   g_autofree char *extension_dir = NULL;
   g_autofree char *manifest_path = NULL;
+  g_autofree char *icon_path = NULL;
+  g_autofree guchar *icon_data = NULL;
+  gsize icon_data_length;
   g_autoptr (GFile) target = NULL;
   g_autoptr (GFileInfo) info = NULL;
   g_autoptr (GMainLoop) loop = NULL;
-  CspTest test = { NULL, expected_csp, FALSE };
 
-  extension_dir = g_dir_make_tmp ("ephy-web-extension-csp-test-XXXXXX", NULL);
+  extension_dir = g_dir_make_tmp ("ephy-web-extension-test-XXXXXX", NULL);
   g_assert_nonnull (extension_dir);
 
   manifest_path = g_build_filename (extension_dir, "manifest.json", NULL);
   g_assert_true (g_file_set_contents (manifest_path, manifest, -1, NULL));
+
+  icon_path = g_build_filename (extension_dir, "icon.png", NULL);
+  icon_data = g_base64_decode (test_icon_png_base64, &icon_data_length);
+  g_assert_true (g_file_set_contents (icon_path, (const char *)icon_data, icon_data_length, NULL));
 
   target = g_file_new_for_path (extension_dir);
   info = g_file_info_new ();
@@ -120,6 +143,13 @@ test_content_security_policy (const char *manifest,
   g_main_loop_run (loop);
 
   g_assert_false (test.failed);
+}
+
+static void
+test_content_security_policy (const char *manifest,
+                              const char *expected_csp)
+{
+  test_load_extension (manifest, (LoadTest) { .expected_csp = expected_csp });
 }
 
 static void
@@ -167,6 +197,55 @@ test_ephy_csp_default (void)
       "script-src 'self'; object-src 'self';");
 }
 
+static void
+test_ephy_manifest_metadata (void)
+{
+  /* Metadata must be available even when WebKitGTK provides no
+   * WebExtension engine and webkit_web_extension_new() returns NULL. */
+  test_load_extension (
+      "{"
+      "\"manifest_version\": 2,"
+      "\"name\": \"metadata-test\","
+      "\"version\": \"1.2.3\","
+      "\"description\": \"Metadata test extension\","
+      "\"icons\": { \"32\": \"icon.png\" }"
+      "}",
+      (LoadTest) { .expected_name = "metadata-test",
+                   .expected_version = "1.2.3",
+                   .expect_icon = TRUE,
+                   });
+}
+
+static void
+test_ephy_rule_matches_uri (void)
+{
+  g_autoptr (GUri) uri = NULL;
+  g_autoptr (GUri) bare_domain = NULL;
+  g_autoptr (GUri) lookalike_domain = NULL;
+  GUriFlags flags = G_URI_FLAGS_PARSE_RELAXED | G_URI_FLAGS_ENCODED_PATH | G_URI_FLAGS_ENCODED_QUERY | G_URI_FLAGS_SCHEME_NORMALIZE;
+
+  uri = g_uri_parse ("https://www.youtube.com/watch?v=xyz", flags, NULL);
+  g_assert_nonnull (uri);
+  g_assert_true (ephy_web_extension_rule_matches_uri ("*://*/*", uri));
+  g_assert_true (ephy_web_extension_rule_matches_uri ("https://*/*", uri));
+  g_assert_true (ephy_web_extension_rule_matches_uri ("https://*.youtube.com/*", uri));
+  g_assert_true (ephy_web_extension_rule_matches_uri ("https://www.youtube.com/watch*", uri));
+  g_assert_true (ephy_web_extension_rule_matches_uri ("<all_urls>", uri));
+  g_assert_false (ephy_web_extension_rule_matches_uri ("http://*/*", uri));
+  g_assert_false (ephy_web_extension_rule_matches_uri ("https://example.com/*", uri));
+  g_assert_false (ephy_web_extension_rule_matches_uri ("https://*/*.png", uri));
+
+  /* A '*.' host pattern matches the domain itself ... */
+  bare_domain = g_uri_parse ("https://youtube.com/", flags, NULL);
+  g_assert_nonnull (bare_domain);
+  g_assert_true (ephy_web_extension_rule_matches_uri ("https://*.youtube.com/*", bare_domain));
+
+  /* ... but not lookalike domains that merely end with the same string. */
+  lookalike_domain = g_uri_parse ("https://notyoutube.com/", flags, NULL);
+  g_assert_nonnull (lookalike_domain);
+  g_assert_false (ephy_web_extension_rule_matches_uri ("https://*.youtube.com/*", lookalike_domain));
+}
+
 int
 main (int   argc,
       char *argv[])
@@ -184,6 +263,8 @@ main (int   argc,
   g_test_add_func ("/lib/ephy-web-extension/csp/mv3-object", test_ephy_csp_mv3_object);
   g_test_add_func ("/lib/ephy-web-extension/csp/mv2-string", test_ephy_csp_mv2_string);
   g_test_add_func ("/lib/ephy-web-extension/csp/default", test_ephy_csp_default);
+  g_test_add_func ("/lib/ephy-web-extension/manifest/metadata", test_ephy_manifest_metadata);
+  g_test_add_func ("/lib/ephy-web-extension/rule_matches_uri", test_ephy_rule_matches_uri);
 
   ret = g_test_run ();
 
