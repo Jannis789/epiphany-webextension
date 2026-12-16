@@ -978,6 +978,7 @@ on_web_extension_api_handler_finish (EphyWebExtension *web_extension,
   WebKitUserMessage *reply;
 
   if (error) {
+    g_warning ("WebExtension API handler failed: %s", error->message);
     respond_with_error (data->message, error->message);
   } else {
     reply = webkit_user_message_new ("", g_variant_new_string (json ? json : ""));
