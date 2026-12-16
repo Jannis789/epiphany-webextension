@@ -17,8 +17,63 @@ window.browser.commands = {
     onCommand: new EphyEventListener (),
 };
 
+// https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/webRequest
+// Events are currently placeholders: registering listeners works, but no
+// network events are dispatched yet. `filterResponseData` is deliberately
+// NOT defined so that feature-detecting extensions (e.g. uBlock Origin)
+// gracefully disable response filtering.
+window.browser.webRequest = {
+    onBeforeRequest: new EphyEventListener (),
+    onBeforeSendHeaders: new EphyEventListener (),
+    onSendHeaders: new EphyEventListener (),
+    onHeadersReceived: new EphyEventListener (),
+    onAuthRequired: new EphyEventListener (),
+    onBeforeRedirect: new EphyEventListener (),
+    onResponseStarted: new EphyEventListener (),
+    onCompleted: new EphyEventListener (),
+    onErrorOccurred: new EphyEventListener (),
+    handlerBehaviorChanged: function (...args) { return Promise.resolve (); },
+    MAX_HANDLER_BEHAVIOR_CHANGED_CALLS_PER_10_MINUTES: 20,
+    ResourceType: {
+        MAIN_FRAME: 'main_frame',
+        SUB_FRAME: 'sub_frame',
+        STYLESHEET: 'stylesheet',
+        SCRIPT: 'script',
+        IMAGE: 'image',
+        OBJECT: 'object',
+        XMLHTTPREQUEST: 'xmlhttprequest',
+        XHR: 'xmlhttprequest',
+        MEDIA: 'media',
+        FONT: 'font',
+        WEBSOCKET: 'websocket',
+        PING: 'ping',
+        CSP_REPORT: 'csp_report',
+        IMAGES: 'images',
+        WEB_MANIFEST: 'web_manifest',
+        SPECULATIVE: 'speculative',
+        OTHER: 'other',
+    },
+};
+
+// https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/webNavigation
+// Events are placeholders as well: nothing is dispatched yet.
+window.browser.webNavigation = {
+    onBeforeNavigate: new EphyEventListener (),
+    onCommitted: new EphyEventListener (),
+    onDOMContentLoaded: new EphyEventListener (),
+    onCompleted: new EphyEventListener (),
+    onErrorOccurred: new EphyEventListener (),
+    onCreatedNavigationTarget: new EphyEventListener (),
+    onReferenceFragmentUpdated: new EphyEventListener (),
+    onHistoryStateUpdated: new EphyEventListener (),
+};
+
 window.browser.windows = {
+    onFocusChanged: new EphyEventListener (),
+    onCreated: new EphyEventListener (),
     onRemoved: new EphyEventListener (),
+    WINDOW_ID_NONE: -1,
+    WINDOW_ID_CURRENT: -1,
 };
 
 window.browser.tabs = {
