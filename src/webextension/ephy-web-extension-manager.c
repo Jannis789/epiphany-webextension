@@ -1401,7 +1401,11 @@ ephy_web_extensions_manager_create_web_extensions_webview (EphyWebExtension *web
     webkit_web_context_register_uri_scheme (web_context, "ephy-webextension", ephy_webextension_scheme_cb, NULL, NULL);
     webkit_security_manager_register_uri_scheme_as_secure (webkit_web_context_get_security_manager (web_context),
                                                            "ephy-webextension");
-    g_signal_connect_object (web_context, "initialize-web-process-extensions", G_CALLBACK (init_web_extension_api), web_extension, G_CONNECT_DEFAULT);
+    /* The web process extensions directory must be configured before the
+     * first web process of this context launches. Doing it only from the
+     * "initialize-web-process-extensions" signal handler is too late for
+     * that first process, so configure the context immediately. */
+    init_web_extension_api (web_context, web_extension);
   }
 
   web_view = g_object_new (WEBKIT_TYPE_WEB_VIEW,
