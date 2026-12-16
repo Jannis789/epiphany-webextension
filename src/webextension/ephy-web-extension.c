@@ -1571,6 +1571,137 @@ is_supported_scheme (const char *scheme)
   return FALSE;
 }
 
+/* Implements the match pattern syntax used by WebExtensions:
+ * https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/Match_patterns
+ * Used when WebKitGTK is built without the WebExtensions engine and
+ * WebKitWebExtensionMatchPattern is only a stub that always fails. */
+
+static gboolean
+ephy_web_extension_glob_match (const char *pattern,
+                               const char *string)
+{
+  while (*pattern) {
+    if (*pattern == '*') {
+      pattern++;
+
+      if (!*pattern)
+        return TRUE;
+
+      for (const char *candidate = string;; candidate++) {
+        if (ephy_web_extension_glob_match (pattern, candidate))
+          return TRUE;
+
+        if (!*candidate)
+          break;
+      }
+
+      return FALSE;
+    }
+
+    if (*string != *pattern)
+      return FALSE;
+
+    pattern++;
+    string++;
+  }
+
+  return *string == '\0';
+}
+
+static gboolean
+ephy_web_extension_host_match (const char *pattern,
+                               const char *host)
+{
+  g_autofree char *lower_pattern = NULL;
+  g_autofree char *lower_host = NULL;
+
+  if (!pattern || !host)
+    return FALSE;
+
+  if (g_strcmp0 (pattern, "*") == 0)
+    return TRUE;
+
+  lower_pattern = g_ascii_strdown (pattern, -1);
+  lower_host = g_ascii_strdown (host, -1);
+
+  if (g_str_has_prefix (lower_pattern, "*.")) {
+    const char *domain = lower_pattern + 2;
+    gsize domain_length = strlen (domain);
+    gsize host_length = strlen (lower_host);
+
+    /* Matches the domain itself and any of its subdomains. */
+    return g_str_has_suffix (lower_host, domain) &&
+           (host_length == domain_length ||
+            (host_length > domain_length && lower_host[host_length - domain_length - 1] == '.'));
+  }
+
+  return g_strcmp0 (lower_pattern, lower_host) == 0;
+}
+
+static gboolean
+ephy_web_extension_match_pattern_matches (const char *rule,
+                                          const char *uri_string)
+{
+  g_autoptr (GUri) uri = NULL;
+  g_autofree char *pattern_host = NULL;
+  g_autofree char *path_and_query = NULL;
+  const char *separator;
+  const char *pattern_path;
+  const char *scheme;
+  const char *host;
+  const char *path;
+  const char *query;
+
+  uri = g_uri_parse (uri_string, G_URI_FLAGS_PARSE_RELAXED | G_URI_FLAGS_ENCODED_PATH | G_URI_FLAGS_SCHEME_NORMALIZE, NULL);
+  if (!uri)
+    return FALSE;
+
+  scheme = g_uri_get_scheme (uri);
+
+  if (g_strcmp0 (rule, "<all_urls>") == 0) {
+    return scheme && (g_strcmp0 (scheme, "http") == 0 ||
+                      g_strcmp0 (scheme, "https") == 0 ||
+                      g_strcmp0 (scheme, "ws") == 0 ||
+                      g_strcmp0 (scheme, "wss") == 0 ||
+                      g_strcmp0 (scheme, "ftp") == 0 ||
+                      g_strcmp0 (scheme, "file") == 0);
+  }
+
+  separator = strstr (rule, "://");
+  if (!separator)
+    return FALSE;
+
+  if (separator - rule == 1 && rule[0] == '*') {
+    if (g_strcmp0 (scheme, "http") != 0 && g_strcmp0 (scheme, "https") != 0)
+      return FALSE;
+  } else {
+    g_autofree char *pattern_scheme = g_ascii_strdown (rule, separator - rule);
+
+    if (g_strcmp0 (pattern_scheme, scheme) != 0)
+      return FALSE;
+  }
+
+  pattern_path = strchr (separator + 3, '/');
+  if (!pattern_path)
+    return FALSE;
+
+  pattern_host = g_strndup (separator + 3, pattern_path - (separator + 3));
+
+  host = g_uri_get_host (uri);
+  if (!ephy_web_extension_host_match (pattern_host, host ? host : ""))
+    return FALSE;
+
+  path = g_uri_get_path (uri);
+  query = g_uri_get_query (uri);
+  path_and_query = g_strconcat (path ? path : "/", query ? "?" : "", query ? query : "", NULL);
+
+  /* A lone slash is treated like a slash followed by a wildcard. */
+  if (g_strcmp0 (pattern_path, "/") == 0)
+    return TRUE;
+
+  return ephy_web_extension_glob_match (pattern_path, path_and_query);
+}
+
 gboolean
 ephy_web_extension_rule_matches_uri (const char *rule,
                                      GUri       *uri)
@@ -1597,12 +1728,14 @@ ephy_web_extension_rule_matches_uri (const char *rule,
   }
 
   match_pattern = webkit_web_extension_match_pattern_new_with_string (rule, &error);
-  if (!match_pattern || error) {
-    g_warning ("Failed to parse rule '%s': %s", rule, error ? error->message : "Invalid match pattern");
-    return FALSE;
-  }
+  if (match_pattern && !error)
+    return webkit_web_extension_match_pattern_matches_url (match_pattern, uri_string, WEBKIT_WEB_EXTENSION_MATCH_PATTERN_OPTIONS_NONE);
 
-  return webkit_web_extension_match_pattern_matches_url (match_pattern, uri_string, WEBKIT_WEB_EXTENSION_MATCH_PATTERN_OPTIONS_NONE);
+  /* WebKitGTK built without ENABLE_WK_WEB_EXTENSIONS provides only a stub
+   * of WebKitWebExtensionMatchPattern that fails without an error, so fall
+   * back to our own implementation of the match pattern syntax. */
+  g_clear_error (&error);
+  return ephy_web_extension_match_pattern_matches (rule, uri_string);
 }
 
 static gboolean
