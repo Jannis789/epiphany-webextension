@@ -16,6 +16,7 @@ pkgs.mkShell {
     gettext
     itstool
     gi-docgen
+    blueprint-compiler
     # Core deps (see meson.build)
     glib
     gtk4
