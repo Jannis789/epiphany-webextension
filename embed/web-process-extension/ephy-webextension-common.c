@@ -126,6 +126,13 @@ js_getmessage (const char *message,
   if (!translations)
     return g_strdup (message);
 
+  /* Keys missing from the loaded locale must not be fatal: json-glib
+   * asserts on unknown members and the web process runs with fatal
+   * criticals, which would crash the whole page. Fall back to the key
+   * itself like Firefox falls back to default_locale/unknown keys. */
+  if (!json_object_has_member (translations, message))
+    return g_strdup (message);
+
   translation = json_object_get_object_member (translations, message);
   if (translation) {
     /* FIXME: Implement placeholders: https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/Internationalization */
