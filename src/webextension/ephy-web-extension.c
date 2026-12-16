@@ -982,6 +982,14 @@ ephy_web_extension_parse_manifest (EphyWebExtension  *self,
 
   /* Default matches Firefox: https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/Content_Security_Policy#default_content_security_policy */
   self->content_security_policy = g_strdup (ephy_json_object_get_string (root_object, "content_security_policy"));
+  /* Manifest V3 allows content_security_policy to be an object with
+   * extension_pages/content_scripts keys instead of a plain string.
+   * https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/manifest.json/content_security_policy */
+  if (!self->content_security_policy) {
+    JsonObject *csp_object = ephy_json_object_get_object (root_object, "content_security_policy");
+    if (csp_object)
+      self->content_security_policy = g_strdup (ephy_json_object_get_string (csp_object, "extension_pages"));
+  }
   if (!self->content_security_policy)
     self->content_security_policy = g_strdup ("script-src 'self'; object-src 'self';");
 
