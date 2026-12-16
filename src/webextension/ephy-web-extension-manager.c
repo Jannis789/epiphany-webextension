@@ -289,6 +289,7 @@ ephy_webextension_scheme_cb (WebKitURISchemeRequest *request,
   const char *initating_host;
   const unsigned char *data;
   gsize length;
+  g_autofree char *content_type = NULL;
 
   uri = g_uri_parse (webkit_uri_scheme_request_get_uri (request),
                      G_URI_FLAGS_PARSE_RELAXED | G_URI_FLAGS_ENCODED_PATH | G_URI_FLAGS_SCHEME_NORMALIZE,
@@ -341,8 +342,9 @@ ephy_webextension_scheme_cb (WebKitURISchemeRequest *request,
     return;
   }
 
+  content_type = g_content_type_guess (g_uri_get_path (uri), NULL, 0, NULL);
   stream = g_memory_input_stream_new_from_data (data, length, NULL);
-  webkit_uri_scheme_request_finish (request, stream, length, NULL);
+  webkit_uri_scheme_request_finish (request, stream, length, content_type);
 }
 
 static void
