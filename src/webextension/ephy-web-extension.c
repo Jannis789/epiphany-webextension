@@ -1084,7 +1084,9 @@ ephy_web_extension_parse_manifest (EphyWebExtension  *self,
         g_hash_table_insert (self->icons, g_strdup (l->data), g_strdup (icon_path));
     }
 
-    g_list_free_full (members, g_free);
+    /* Member names are owned by the JsonObject, so only the list container
+     * itself must be freed here. */
+    g_list_free (members);
   }
 
   /* Default matches Firefox: https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/Content_Security_Policy#default_content_security_policy */
