@@ -1,5 +1,19 @@
 'use strict';
 
+/* WebKitGTK does not implement requestIdleCallback. Some extensions
+ * (e.g. uBlock Origin) use it unconditionally, so provide a minimal
+ * polyfill that runs callbacks on the next timer tick. */
+if (typeof self.requestIdleCallback !== 'function') {
+    self.requestIdleCallback = function (callback) {
+        return setTimeout(function () {
+            callback({didTimeout: false, timeRemaining: function () { return 0; }});
+        }, 0);
+    };
+    self.cancelIdleCallback = function (handle) {
+        clearTimeout(handle);
+    };
+}
+
 window.browser = {};
 
 class EphyEventListener {
