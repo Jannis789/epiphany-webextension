@@ -113,6 +113,8 @@ G_DEFINE_QUARK (web - extension - error - quark, web_extension_error)
 
 G_DEFINE_FINAL_TYPE (EphyWebExtension, ephy_web_extension, G_TYPE_OBJECT)
 
+static void web_extension_custom_css_free (WebExtensionCustomCSS *css);
+
 static gboolean is_supported_scheme (const char *scheme);
 
 gboolean
@@ -985,7 +987,7 @@ ephy_web_extension_dispose (GObject *object)
 
   g_clear_pointer (&self->page_action, web_extension_page_action_free);
   g_clear_pointer (&self->browser_action, web_extension_browser_action_free);
-  g_clear_list (&self->custom_css, (GDestroyNotify)webkit_user_style_sheet_unref);
+  g_clear_list (&self->custom_css, (GDestroyNotify)web_extension_custom_css_free);
 
   g_hash_table_destroy (self->page_action_map);
 
@@ -1473,6 +1475,14 @@ ephy_web_extension_get_browser_popup (EphyWebExtension *self)
   return self->browser_action->popup;
 }
 
+static void
+web_extension_custom_css_free (WebExtensionCustomCSS *css)
+{
+  g_clear_pointer (&css->style, webkit_user_style_sheet_unref);
+  g_clear_pointer (&css->code, g_free);
+  g_free (css);
+}
+
 WebExtensionCustomCSS *
 web_extension_custom_css_new (EphyWebExtension *self,
                               const char       *code)
@@ -1498,7 +1508,7 @@ ephy_web_extension_get_custom_css (EphyWebExtension *self,
 {
   WebExtensionCustomCSS *css = NULL;
 
-  for (GList *list = self->custom_css; list && list->data; list = list->data) {
+  for (GList *list = self->custom_css; list; list = list->next) {
     css = list->data;
 
     if (strcmp (css->code, code) == 0)
