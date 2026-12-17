@@ -1093,6 +1093,7 @@ content_scripts_handle_user_message (WebKitWebView     *web_view,
   gboolean is_reply;
   gboolean is_send_message;
   gboolean is_storage;
+  gboolean is_port;
 
   if (!name || !g_str_has_prefix (name, "WebExtensions."))
     return FALSE;
@@ -1101,8 +1102,11 @@ content_scripts_handle_user_message (WebKitWebView     *web_view,
   is_reply = strcmp (action, "runtime._sendMessageReply") == 0;
   is_send_message = strcmp (action, "runtime.sendMessage") == 0;
   is_storage = g_str_has_prefix (action, "storage.");
+  is_port = strcmp (action, "runtime.connect") == 0 ||
+            strcmp (action, "runtime._portPostMessage") == 0 ||
+            strcmp (action, "runtime._portDisconnect") == 0;
 
-  if (!is_reply && !is_send_message && !is_storage)
+  if (!is_reply && !is_send_message && !is_storage && !is_port)
     return FALSE;
 
   parameters = webkit_user_message_get_parameters (message);
@@ -1150,7 +1154,7 @@ content_scripts_handle_user_message (WebKitWebView     *web_view,
     return TRUE;
   }
 
-  if (is_send_message) {
+  if (is_send_message || is_port) {
     data = api_handler_data_new (web_extension, web_view, frame_id, message, json);
     task = g_task_new (web_extension, NULL, (GAsyncReadyCallback)on_web_extension_api_handler_finish, NULL);
     g_task_set_source_tag (task, content_scripts_handle_user_message);

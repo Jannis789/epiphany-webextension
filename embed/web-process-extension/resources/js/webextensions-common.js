@@ -94,6 +94,47 @@ const ephy_message = function (fn, args) {
     });
 };
 
+/* runtime.Port support.
+ *
+ * `browser.runtime.connect()` creates a long-lived message channel used by
+ * extensions for their internal messaging (e.g. uBlock Origin's popup
+ * communicates with its background page exclusively over ports). The port
+ * id is generated here so that connect() can return the Port synchronously;
+ * the UI process routes messages between the two ends of a port. */
+const ephy_ports = new Map ();
+
+class EphyPort {
+    constructor (descriptor) {
+        this._ephy_port_id = descriptor.port_id;
+        this._ephy_disconnected = false;
+        /* Messages posted before the UI process registered the port. */
+        this._ephy_pending = descriptor.pending || null;
+        this.name = descriptor.name || '';
+        this.sender = descriptor.sender;
+        this.onMessage = new EphyEventListener ();
+        this.onDisconnect = new EphyEventListener ();
+    }
+
+    postMessage (message) {
+        if (this._ephy_disconnected)
+            return;
+        if (this._ephy_pending !== null) {
+            this._ephy_pending.push (message);
+            return;
+        }
+        ephy_message ('runtime._portPostMessage', [this._ephy_port_id, message]).catch (() => {});
+    }
+
+    disconnect () {
+        if (this._ephy_disconnected)
+            return;
+        this._ephy_disconnected = true;
+        ephy_ports.delete (this._ephy_port_id);
+        ephy_message ('runtime._portDisconnect', [this._ephy_port_id]).catch (() => {});
+        this.onDisconnect._emit (this);
+    }
+}
+
 window.browser.runtime = {
     getURL: function (args) { return window.browser.extension.getURL(args); },
     getManifest: function () { return window.browser.extension.getManifest(); },
@@ -107,9 +148,62 @@ window.browser.runtime = {
     sendMessage: function (...args) {
         return ephy_message ('runtime.sendMessage', args);
     },
+    connect: function (...args) {
+        /* Only the {name} property of connectInfo is supported. */
+        const connectInfo = (args.length > 0 && args[0] !== null && typeof args[0] === 'object')
+            ? args[0] : {};
+        const port_id = 'ephy-port-' + Math.random ().toString (36).slice (2) +
+            Date.now ().toString (36);
+        const port = new EphyPort ({ port_id: port_id, name: connectInfo.name || '', pending: [] });
+
+        ephy_ports.set (port_id, port);
+        ephy_message ('runtime.connect', [{ port_id: port_id, name: port.name }]).then (() => {
+            const pending = port._ephy_pending;
+            port._ephy_pending = null;
+            if (!pending || port._ephy_disconnected)
+                return;
+            for (const message of pending)
+                port.postMessage (message);
+        }).catch (() => {
+            /* No background page to connect to: behave like browsers and
+             * disconnect the port. */
+            port.disconnect ();
+        });
+
+        return port;
+    },
     lastError: null,
 };
 
+
+/* Internal port events dispatched by the UI process. */
+window.browser.runtime._connectPort = new EphyEventListener ();
+window.browser.runtime._portMessage = new EphyEventListener ();
+window.browser.runtime._portDisconnect = new EphyEventListener ();
+
+/* The background page receives new ports through this event and exposes
+ * them to the extension through the public runtime.onConnect event. */
+window.browser.runtime._connectPort.addListener (function (descriptor) {
+    const port = new EphyPort (descriptor);
+    ephy_ports.set (descriptor.port_id, port);
+    window.browser.runtime.onConnect._emit (port);
+});
+
+window.browser.runtime._portMessage.addListener (function (port_id, message) {
+    const port = ephy_ports.get (port_id);
+    if (port && !port._ephy_disconnected)
+        port.onMessage._emit (message, port);
+});
+
+window.browser.runtime._portDisconnect.addListener (function (port_id) {
+    const port = ephy_ports.get (port_id);
+    if (!port)
+        return;
+    ephy_ports.delete (port_id);
+    port._ephy_disconnected = true;
+    port._ephy_pending = null;
+    port.onDisconnect._emit (port);
+});
 
 window.browser.storage = {
     local: {
