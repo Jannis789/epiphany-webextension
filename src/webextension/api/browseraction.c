@@ -38,8 +38,6 @@ browseraction_handler_set_badge_text (EphyWebExtensionSender *sender,
   EphyWebExtensionManager *manager = ephy_web_extension_manager_get_default ();
   JsonObject *details;
   const char *badge_text = NULL;
-  gint64 tab_id = -1;
-  gint64 window_id = -1;
 
   details = ephy_json_array_get_object (args, 0);
   if (!details) {
@@ -53,19 +51,8 @@ browseraction_handler_set_badge_text (EphyWebExtensionSender *sender,
     return;
   }
 
-  tab_id = ephy_json_object_get_int (details, "tabId");
-  window_id = ephy_json_object_get_int (details, "windowId");
-  if (tab_id != -1 && window_id != -1) {
-    g_task_return_new_error (task, WEB_EXTENSION_ERROR, WEB_EXTENSION_ERROR_INVALID_ARGUMENT, "browserAction.setBadgeText(): tabId and windowId defined. Not supported");
-    return;
-  }
 
-  /* Currently only Firefox can handle them, skip it for the moment */
-  if (tab_id != -1 || window_id != -1) {
-    g_task_return_new_error (task, WEB_EXTENSION_ERROR, WEB_EXTENSION_ERROR_INVALID_ARGUMENT, "browserAction.setBadgeText(): tabId or windowId defined. Not supported");
-    return;
-  }
-
+  /* Per-tab values are not tracked; Epiphany applies the badge globally. */
   ephy_web_extension_manager_browseraction_set_badge_text (manager, sender->extension, badge_text);
   g_task_return_pointer (task, NULL, NULL);
 }
@@ -79,8 +66,6 @@ browseraction_handler_set_badge_background_color (EphyWebExtensionSender *sender
   EphyWebExtensionManager *manager = ephy_web_extension_manager_get_default ();
   JsonObject *details;
   const char *badge_color = NULL;
-  gint64 tab_id = -1;
-  gint64 window_id = -1;
   GdkRGBA color;
 
   details = ephy_json_array_get_object (args, 0);
@@ -95,19 +80,8 @@ browseraction_handler_set_badge_background_color (EphyWebExtensionSender *sender
     return;
   }
 
-  tab_id = ephy_json_object_get_int (details, "tabId");
-  window_id = ephy_json_object_get_int (details, "windowId");
-  if (tab_id != -1 && window_id != -1) {
-    g_task_return_new_error (task, WEB_EXTENSION_ERROR, WEB_EXTENSION_ERROR_INVALID_ARGUMENT, "browserAction.setBadgeBackgroundColor(): tabId and windowId defined. Not supported");
-    return;
-  }
 
-  /* Currently only Firefox can handle them, skip it for the moment */
-  if (tab_id != -1 || window_id != -1) {
-    g_task_return_new_error (task, WEB_EXTENSION_ERROR, WEB_EXTENSION_ERROR_INVALID_ARGUMENT, "browserAction.setBadgeBackgroundColor(): tabId or windowId defined. Not supported");
-    return;
-  }
-
+  /* Per-tab values are not tracked; Epiphany applies the badge globally. */
   if (!gdk_rgba_parse (&color, badge_color)) {
     g_task_return_new_error (task, WEB_EXTENSION_ERROR, WEB_EXTENSION_ERROR_INVALID_ARGUMENT, "browserAction.setBadgeBackgroundColor(): Failed to parse color");
     return;
@@ -117,9 +91,23 @@ browseraction_handler_set_badge_background_color (EphyWebExtensionSender *sender
   g_task_return_pointer (task, NULL, NULL);
 }
 
+static void
+browseraction_handler_unsupported (EphyWebExtensionSender *sender,
+                                   const char             *method_name,
+                                   JsonArray              *args,
+                                   GTask                  *task)
+{
+  /* Icon/title/badge text color changes are not rendered yet; succeed so
+   * extensions such as uBlock Origin keep updating the badge through setIcon. */
+  g_task_return_pointer (task, NULL, NULL);
+}
+
 static EphyWebExtensionApiHandler browseraction_handlers[] = {
   {"setBadgeText", browseraction_handler_set_badge_text},
   {"setBadgeBackgroundColor", browseraction_handler_set_badge_background_color},
+  {"setBadgeTextColor", browseraction_handler_unsupported},
+  {"setIcon", browseraction_handler_unsupported},
+  {"setTitle", browseraction_handler_unsupported},
 };
 
 void

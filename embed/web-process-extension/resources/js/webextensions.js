@@ -18,21 +18,22 @@ window.browser.commands = {
 };
 
 // https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/webRequest
-// Events are currently placeholders: registering listeners works, but no
-// network events are dispatched yet. `filterResponseData` is deliberately
-// NOT defined so that feature-detecting extensions (e.g. uBlock Origin)
-// gracefully disable response filtering.
+// onBeforeRequest is dispatched synchronously from the UI process when a
+// network request is about to be sent (web process send-request signal).
+// The remaining events accept listeners/filters; `filterResponseData` is
+// deliberately NOT defined so that feature-detecting extensions (e.g.
+// uBlock Origin) gracefully disable response filtering.
 window.browser.webRequest = {
-    onBeforeRequest: new EphyEventListener (),
-    onBeforeSendHeaders: new EphyEventListener (),
-    onSendHeaders: new EphyEventListener (),
-    onHeadersReceived: new EphyEventListener (),
-    onAuthRequired: new EphyEventListener (),
-    onBeforeRedirect: new EphyEventListener (),
-    onResponseStarted: new EphyEventListener (),
-    onCompleted: new EphyEventListener (),
-    onErrorOccurred: new EphyEventListener (),
-    handlerBehaviorChanged: function (...args) { return Promise.resolve (); },
+    onBeforeRequest: new EphyWebRequestEvent ('onBeforeRequest'),
+    onBeforeSendHeaders: new EphyWebRequestEvent ('onBeforeSendHeaders'),
+    onSendHeaders: new EphyWebRequestEvent ('onSendHeaders'),
+    onHeadersReceived: new EphyWebRequestEvent ('onHeadersReceived'),
+    onAuthRequired: new EphyWebRequestEvent ('onAuthRequired'),
+    onBeforeRedirect: new EphyWebRequestEvent ('onBeforeRedirect'),
+    onResponseStarted: new EphyWebRequestEvent ('onResponseStarted'),
+    onCompleted: new EphyWebRequestEvent ('onCompleted'),
+    onErrorOccurred: new EphyWebRequestEvent ('onErrorOccurred'),
+    handlerBehaviorChanged: function (...args) { return ephy_message ('webRequest.handlerBehaviorChanged', args); },
     MAX_HANDLER_BEHAVIOR_CHANGED_CALLS_PER_10_MINUTES: 20,
     ResourceType: {
         MAIN_FRAME: 'main_frame',
@@ -163,6 +164,9 @@ window.browser.browserAction = {
     onClicked: new EphyEventListener (),
     setBadgeText: function (...args) { return ephy_message ('browserAction.setBadgeText', args); },
     setBadgeBackgroundColor: function (...args) { return ephy_message ('browserAction.setBadgeBackgroundColor', args); },
+    setIcon: function (...args) { return ephy_message ('browserAction.setIcon', args); },
+    setTitle: function (...args) { return ephy_message ('browserAction.setTitle', args); },
+    setBadgeTextColor: function (...args) { return ephy_message ('browserAction.setBadgeTextColor', args); },
 };
 
 window.browser.permissions = {

@@ -39,6 +39,7 @@
 #include "api/runtime.h"
 #include "api/storage.h"
 #include "api/tabs.h"
+#include "api/webrequest.h"
 #include "api/windows.h"
 #include "ephy-browser-action.h"
 #include "ephy-debug.h"
@@ -93,6 +94,7 @@ EphyWebExtensionApiHandler api_handlers[] = {
   {"runtime", ephy_web_extension_api_runtime_handler},
   {"storage", ephy_web_extension_api_storage_handler},
   {"tabs", ephy_web_extension_api_tabs_handler},
+  {"webRequest", ephy_web_extension_api_webrequest_handler},
   {"windows", ephy_web_extension_api_windows_handler},
   {NULL, NULL},
 };
@@ -1099,6 +1101,23 @@ content_scripts_handle_user_message (WebKitWebView     *web_view,
     return FALSE;
 
   action = name + strlen ("WebExtensions.");
+
+  /* Network interception requests come from a web page (not from a content
+   * script) and have to be answered by all active extensions. */
+  if (strcmp (action, "webRequest._beforeRequest") == 0) {
+    parameters = webkit_user_message_get_parameters (message);
+    g_assert (parameters && g_variant_is_of_type (parameters, G_VARIANT_TYPE ("(sts)")));
+    g_variant_get (parameters, "(&st&s)", &extension_guid, &frame_id, &json_string);
+    json = json_from_string (json_string, &error);
+    if (!json || !JSON_NODE_HOLDS_ARRAY (json)) {
+      respond_with_error (message, "Invalid function arguments");
+      return TRUE;
+    }
+    json_args = json_node_get_array (json);
+    json_array_seal (json_args);
+    return ephy_web_extension_api_webrequest_page_message (web_view, message, action, json_args);
+  }
+
   is_reply = strcmp (action, "runtime._sendMessageReply") == 0;
   is_send_message = strcmp (action, "runtime.sendMessage") == 0;
   is_storage = g_str_has_prefix (action, "storage.");

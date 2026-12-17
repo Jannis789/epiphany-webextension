@@ -10,6 +10,7 @@ ephywebextension_src = [
   'webextension/api/runtime.c',
   'webextension/api/storage.c',
   'webextension/api/tabs.c',
+  'webextension/api/webrequest.c',
   'webextension/api/windows.c',
   'webextension/ephy-gizmo.c',
   'webextension/ephy-indicator-bin.c',

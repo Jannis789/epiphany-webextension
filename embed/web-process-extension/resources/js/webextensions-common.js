@@ -156,6 +156,134 @@ class EphyEventListener {
     }
 }
 
+/* Match a WebExtension match pattern (https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/Match_patterns)
+ * against a URL. Only the subset needed by webRequest filters is supported. */
+function ephy_match_pattern (pattern, url) {
+    if (typeof pattern !== 'string' || typeof url !== 'string')
+        return false;
+    if (pattern === '<all_urls>')
+        return /^(https?|wss?|ftp|file):/i.test (url);
+
+    const match = /^(\*|[a-zA-Z][a-zA-Z0-9+.-]*):\/\/([^/]*)(\/.*)$/.exec (pattern);
+    if (!match)
+        return false;
+
+    let parsed;
+    try {
+        parsed = new URL (url);
+    } catch (e) {
+        return false;
+    }
+
+    const patternScheme = match[1];
+    const urlScheme = parsed.protocol.replace (/:$/, '');
+    if (patternScheme === '*') {
+        if (!['http', 'https', 'ws', 'wss'].includes (urlScheme))
+            return false;
+    } else if (patternScheme !== urlScheme) {
+        return false;
+    }
+
+    const patternHost = match[2];
+    if (patternHost !== '*') {
+        const hostname = parsed.hostname;
+        if (patternHost.startsWith ('*.')) {
+            const base = patternHost.slice (2);
+            if (hostname !== base && !hostname.endsWith ('.' + base))
+                return false;
+        } else if (patternHost.includes ('*')) {
+            const re = new RegExp ('^' + patternHost.split ('*').map (s => s.replace (/[.+?^${}()|[\]\\]/g, '\\$&')).join ('[^/]*') + '$');
+            if (!re.test (hostname))
+                return false;
+        } else if (hostname !== patternHost) {
+            return false;
+        }
+    }
+
+    const patternPath = match[3];
+    const pathRe = new RegExp ('^' + patternPath.split ('*').map (s => s.replace (/[.+?^${}()|[\]\\]/g, '\\$&')).join ('.*') + '$');
+    return pathRe.test (parsed.pathname + parsed.search);
+}
+
+/* Event object for browser.webRequest.*. Listeners are registered with a
+ * filter ({urls, types}) and an extraInfoSpec (e.g. ['blocking']). */
+class EphyWebRequestEvent {
+    #listeners = [];
+    #name;
+
+    constructor (name) {
+        this.#name = name;
+    }
+
+    addListener (callback, filter, extraInfoSpec) {
+        if (typeof callback !== 'function')
+            return;
+        this.#listeners.push ({
+            callback: callback,
+            filter: filter || {},
+            extraInfoSpec: Array.isArray (extraInfoSpec) ? extraInfoSpec : [],
+        });
+    }
+
+    removeListener (callback) {
+        this.#listeners = this.#listeners.filter (l => l.callback !== callback);
+    }
+
+    hasListener (callback) {
+        return !!this.#listeners.find (l => l.callback === callback);
+    }
+
+    _matches (listener, details) {
+        const filter = listener.filter || {};
+        if (Array.isArray (filter.types) && filter.types.length > 0) {
+            if (!filter.types.includes (details.type))
+                return false;
+        }
+        if (Array.isArray (filter.urls) && filter.urls.length > 0) {
+            if (!filter.urls.some (pattern => ephy_match_pattern (pattern, details.url)))
+                return false;
+        }
+        return true;
+    }
+
+    _emit (details) {
+        for (const listener of this.#listeners.slice ()) {
+            if (this._matches (listener, details))
+                listener.callback (details);
+        }
+    }
+
+    /* Synchronous dispatch used for blocking onBeforeRequest. Returns a
+     * JSON string describing the combined verdict, or '' if allowed. */
+    _dispatchBlocking (details) {
+        let cancel = false;
+        let redirectUrl = undefined;
+        for (const listener of this.#listeners.slice ()) {
+            if (!this._matches (listener, details))
+                continue;
+            let result;
+            try {
+                result = listener.callback (details);
+            } catch (e) {
+                console.error (`webRequest.${this.#name} listener threw:`, e);
+                continue;
+            }
+            if (!result || typeof result !== 'object' || typeof result.then === 'function')
+                continue;
+            if (result.cancel === true) {
+                cancel = true;
+            } else if (typeof result.redirectUrl === 'string' && result.redirectUrl.length > 0) {
+                redirectUrl = result.redirectUrl;
+            }
+        }
+        if (cancel)
+            return JSON.stringify ({cancel: true});
+        if (redirectUrl !== undefined)
+            return JSON.stringify ({redirectUrl: redirectUrl});
+        return '';
+    }
+}
+
 const ephy_message = function (fn, args) {
     let callback;
 
