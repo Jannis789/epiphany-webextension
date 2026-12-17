@@ -427,7 +427,6 @@ web_extension_content_script_build (EphyWebExtension          *self,
                                                     (const char * const *)content_script->block_list->pdata);
 
     content_script->user_scripts = g_list_append (content_script->user_scripts, user_script);
-    g_free (js_data);
   }
 }
 
