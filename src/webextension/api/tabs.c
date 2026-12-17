@@ -83,7 +83,7 @@ add_web_view_to_json (EphyWebExtension *extension,
     json_builder_set_member_name (builder, "url");
     json_builder_add_string_value (builder, ephy_web_view_get_address (web_view));
     json_builder_set_member_name (builder, "title");
-    json_builder_add_string_value (builder, webkit_web_view_get_title (WEBKIT_WEB_VIEW (web_view)));
+    json_builder_add_string_value (builder, webkit_web_view_get_title (WEBKIT_WEB_VIEW (web_view)) ?: "");
     if (favicon_uri) {
       json_builder_set_member_name (builder, "favIconUrl");
       json_builder_add_string_value (builder, favicon_uri);
