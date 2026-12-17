@@ -25,7 +25,19 @@
 
 #include "ephy-embed-utils.h"
 #include "ephy-shell.h"
+#include "ephy-web-extension-manager.h"
 #include "ephy-window.h"
+
+static const char *
+get_area_name (const char *method_name)
+{
+  if (g_str_has_prefix (method_name, "sync."))
+    return "sync";
+  if (g_str_has_prefix (method_name, "session."))
+    return "session";
+
+  return "local";
+}
 
 static JsonNode *
 get_storage_for_method (EphyWebExtension *extension,
@@ -33,6 +45,8 @@ get_storage_for_method (EphyWebExtension *extension,
 {
   if (g_str_has_prefix (method_name, "sync."))
     return ephy_web_extension_get_sync_storage (extension);
+  if (g_str_has_prefix (method_name, "session."))
+    return ephy_web_extension_get_session_storage (extension);
 
   return ephy_web_extension_get_local_storage (extension);
 }
@@ -43,6 +57,8 @@ save_storage_for_method (EphyWebExtension *extension,
 {
   if (g_str_has_prefix (method_name, "sync."))
     ephy_web_extension_save_sync_storage (extension);
+  else if (g_str_has_prefix (method_name, "session."))
+    ; /* Session storage is memory-only. */
   else
     ephy_web_extension_save_local_storage (extension);
 }
@@ -53,8 +69,34 @@ clear_storage_for_method (EphyWebExtension *extension,
 {
   if (g_str_has_prefix (method_name, "sync."))
     ephy_web_extension_clear_sync_storage (extension);
+  else if (g_str_has_prefix (method_name, "session."))
+    ephy_web_extension_clear_session_storage (extension);
   else
     ephy_web_extension_clear_local_storage (extension);
+}
+
+/* Dispatch the pending changes object (key -> {oldValue, newValue}) as
+ * storage.onChanged(changes, areaName) to all views of the extension. */
+static void
+emit_storage_changed (EphyWebExtension *extension,
+                      const char       *method_name,
+                      JsonNode         *changes)
+{
+  EphyWebExtensionManager *manager = ephy_web_extension_manager_get_default ();
+  g_autofree char *changes_json = NULL;
+  g_autofree char *json = NULL;
+  JsonObject *changes_obj;
+
+  if (!changes || !JSON_NODE_HOLDS_OBJECT (changes))
+    return;
+
+  changes_obj = json_node_get_object (changes);
+  if (json_object_get_size (changes_obj) == 0)
+    return;
+
+  changes_json = json_to_string (changes, FALSE);
+  json = g_strdup_printf ("%s, \"%s\"", changes_json, get_area_name (method_name));
+  ephy_web_extension_manager_emit_in_extension_views (manager, extension, "storage.onChanged", json);
 }
 
 static void
@@ -66,20 +108,45 @@ storage_handler_set (EphyWebExtensionSender *sender,
   JsonNode *storage = get_storage_for_method (sender->extension, method_name);
   JsonObject *storage_obj = json_node_get_object (storage);
   JsonObject *keys = ephy_json_array_get_object (args, 0);
+  g_autoptr (JsonBuilder) changes_builder = json_builder_new ();
+  g_autoptr (JsonNode) changes = NULL;
+  GList *members;
 
   if (!keys) {
     g_task_return_new_error (task, WEB_EXTENSION_ERROR, WEB_EXTENSION_ERROR_INVALID_ARGUMENT, "storage.%s(): Missing keys", method_name);
     return;
   }
 
-  for (GList *l = json_object_get_members (keys); l; l = g_list_next (l)) {
+  json_builder_begin_object (changes_builder);
+  members = json_object_get_members (keys);
+  for (GList *l = members; l; l = g_list_next (l)) {
     const char *member_name = l->data;
-    json_object_set_member (storage_obj, member_name, json_node_ref (json_object_get_member (keys, member_name)));
-  }
+    JsonNode *new_node = json_object_get_member (keys, member_name);
+    JsonNode *old_node = json_object_get_member (storage_obj, member_name);
 
-  /* FIXME: Implement storage.onChanged */
-  /* FIXME: Async IO */
+    if (!new_node)
+      continue;
+    if (old_node && json_node_equal (old_node, new_node))
+      continue;
+
+    json_builder_set_member_name (changes_builder, member_name);
+    json_builder_begin_object (changes_builder);
+    if (old_node) {
+      json_builder_set_member_name (changes_builder, "oldValue");
+      json_builder_add_value (changes_builder, json_node_ref (old_node));
+    }
+    json_builder_set_member_name (changes_builder, "newValue");
+    json_builder_add_value (changes_builder, json_node_ref (new_node));
+    json_builder_end_object (changes_builder);
+
+    json_object_set_member (storage_obj, member_name, json_node_ref (new_node));
+  }
+  g_list_free (members);
+  json_builder_end_object (changes_builder);
+  changes = json_builder_get_root (changes_builder);
+
   save_storage_for_method (sender->extension, method_name);
+  emit_storage_changed (sender->extension, method_name, changes);
 
   g_task_return_pointer (task, NULL, NULL);
 }
@@ -149,11 +216,33 @@ storage_handler_get (EphyWebExtensionSender *sender,
         json_builder_add_value (builder, json_node_ref (member));
       }
     }
+    g_list_free (members);
   }
 
 end_get:
   json_builder_end_object (builder);
   g_task_return_pointer (task, json_to_string (json_builder_get_root (builder), FALSE), g_free);
+}
+
+/* Record the removal of @name from @storage_obj in @changes_builder and
+ * actually remove it. */
+static void
+record_removal (JsonBuilder *changes_builder,
+                JsonObject  *storage_obj,
+                const char  *name)
+{
+  JsonNode *old_node = json_object_get_member (storage_obj, name);
+
+  if (!old_node)
+    return;
+
+  json_builder_set_member_name (changes_builder, name);
+  json_builder_begin_object (changes_builder);
+  json_builder_set_member_name (changes_builder, "oldValue");
+  json_builder_add_value (changes_builder, json_node_ref (old_node));
+  json_builder_end_object (changes_builder);
+
+  json_object_remove_member (storage_obj, name);
 }
 
 static void
@@ -165,29 +254,30 @@ storage_handler_remove (EphyWebExtensionSender *sender,
   JsonNode *storage = get_storage_for_method (sender->extension, method_name);
   JsonObject *storage_obj = json_node_get_object (storage);
   JsonNode *node = ephy_json_array_get_element (args, 0);
+  g_autoptr (JsonBuilder) changes_builder = json_builder_new ();
+  g_autoptr (JsonNode) changes = NULL;
   const char *string_value;
 
-  if (!node)
-    goto end_remove;
+  json_builder_begin_object (changes_builder);
 
-  if (JSON_NODE_HOLDS_ARRAY (node)) {
+  if (node && JSON_NODE_HOLDS_ARRAY (node)) {
     JsonArray *array = json_node_get_array (node);
     for (guint i = 0; i < json_array_get_length (array); i++) {
       const char *name = ephy_json_array_get_string (array, i);
       if (name)
-        json_object_remove_member (storage_obj, name);
+        record_removal (changes_builder, storage_obj, name);
     }
-    goto end_remove;
+  } else {
+    string_value = node ? ephy_json_node_to_string (node) : NULL;
+    if (string_value)
+      record_removal (changes_builder, storage_obj, string_value);
   }
 
-  string_value = ephy_json_node_to_string (node);
-  if (string_value) {
-    json_object_remove_member (storage_obj, string_value);
-    goto end_remove;
-  }
+  json_builder_end_object (changes_builder);
+  changes = json_builder_get_root (changes_builder);
 
-end_remove:
   save_storage_for_method (sender->extension, method_name);
+  emit_storage_changed (sender->extension, method_name, changes);
   g_task_return_pointer (task, NULL, NULL);
 }
 
@@ -197,8 +287,23 @@ storage_handler_clear (EphyWebExtensionSender *sender,
                        JsonArray              *args,
                        GTask                  *task)
 {
+  JsonNode *storage = get_storage_for_method (sender->extension, method_name);
+  JsonObject *storage_obj = json_node_get_object (storage);
+  g_autoptr (JsonBuilder) changes_builder = json_builder_new ();
+  g_autoptr (JsonNode) changes = NULL;
+  GList *members;
+
+  json_builder_begin_object (changes_builder);
+  members = json_object_get_members (storage_obj);
+  for (GList *l = members; l; l = g_list_next (l))
+    record_removal (changes_builder, storage_obj, l->data);
+  g_list_free (members);
+  json_builder_end_object (changes_builder);
+  changes = json_builder_get_root (changes_builder);
+
   clear_storage_for_method (sender->extension, method_name);
   save_storage_for_method (sender->extension, method_name);
+  emit_storage_changed (sender->extension, method_name, changes);
   g_task_return_pointer (task, NULL, NULL);
 }
 
@@ -211,6 +316,10 @@ static EphyWebExtensionApiHandler storage_handlers[] = {
   {"sync.get", storage_handler_get},
   {"sync.remove", storage_handler_remove},
   {"sync.clear", storage_handler_clear},
+  {"session.set", storage_handler_set},
+  {"session.get", storage_handler_get},
+  {"session.remove", storage_handler_remove},
+  {"session.clear", storage_handler_clear},
 };
 
 void

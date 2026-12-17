@@ -105,6 +105,7 @@ struct _EphyWebExtension {
   JsonNode *local_storage;
   char *sync_storage_path;
   JsonNode *sync_storage;
+  JsonNode *session_storage;
   GHashTable *web_accessible_resources;
   GHashTable *commands;
 };
@@ -982,6 +983,7 @@ ephy_web_extension_dispose (GObject *object)
   g_clear_pointer (&self->host_permissions, g_ptr_array_unref);
   g_clear_pointer (&self->local_storage, json_node_unref);
   g_clear_pointer (&self->sync_storage, json_node_unref);
+  g_clear_pointer (&self->session_storage, json_node_unref);
   g_clear_pointer (&self->web_accessible_resources, g_hash_table_unref);
   g_clear_pointer (&self->commands, g_hash_table_unref);
 
@@ -1140,6 +1142,9 @@ ephy_web_extension_parse_manifest (EphyWebExtension  *self,
 
   if (!self->sync_storage)
     self->sync_storage = json_node_init_object (json_node_alloc (), json_object_new ());
+
+  /* storage.session is kept in memory only and cleared when Epiphany exits. */
+  self->session_storage = json_node_init_object (json_node_alloc (), json_object_new ());
 
   if ((child_array = ephy_json_object_get_array (root_object, "content_scripts")))
     json_array_foreach_element (child_array, web_extension_add_content_script, self);
@@ -1869,6 +1874,18 @@ void
 ephy_web_extension_clear_local_storage (EphyWebExtension *self)
 {
   self->local_storage = json_node_init_object (self->local_storage, json_object_new ());
+}
+
+JsonNode *
+ephy_web_extension_get_session_storage (EphyWebExtension *self)
+{
+  return self->session_storage;
+}
+
+void
+ephy_web_extension_clear_session_storage (EphyWebExtension *self)
+{
+  self->session_storage = json_node_init_object (self->session_storage, json_object_new ());
 }
 
 JsonNode *

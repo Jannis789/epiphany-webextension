@@ -287,6 +287,8 @@ class EphyWebRequestEvent {
 const ephy_message = function (fn, args) {
     let callback;
 
+    args = args || [];
+
     // This is a `chrome` callback based API.
     if (args.length > 0 && typeof args[args.length - 1] === 'function')
         callback = args.pop ();
@@ -423,7 +425,9 @@ window.browser.runtime._portDisconnect.addListener (function (port_id) {
 });
 
 window.browser.storage = {
+    onChanged: new EphyEventListener (),
     local: {
+        QUOTA_BYTES: 5242880,
         get: function (...args) {
             return ephy_message ('storage.local.get', args);
         },
@@ -435,9 +439,15 @@ window.browser.storage = {
         },
         clear: function () {
             return ephy_message ('storage.local.clear');
+        },
+        setAccessLevel: function () {
+            return Promise.resolve ();
         }
     },
     sync: {
+        QUOTA_BYTES: 102400,
+        QUOTA_BYTES_PER_ITEM: 8192,
+        MAX_ITEMS: 512,
         get: function (...args) {
             return ephy_message ('storage.sync.get', args);
         },
@@ -449,6 +459,28 @@ window.browser.storage = {
         },
         clear: function () {
             return ephy_message ('storage.sync.clear');
+        },
+        setAccessLevel: function () {
+            return Promise.resolve ();
+        }
+    },
+    /* Session storage lives in memory only and is cleared when Epiphany exits. */
+    session: {
+        QUOTA_BYTES: 10485760,
+        get: function (...args) {
+            return ephy_message ('storage.session.get', args);
+        },
+        set: function (...args) {
+            return ephy_message ('storage.session.set', args);
+        },
+        remove: function (...args) {
+            return ephy_message ('storage.session.remove', args);
+        },
+        clear: function () {
+            return ephy_message ('storage.session.clear');
+        },
+        setAccessLevel: function () {
+            return Promise.resolve ();
         }
     }
 };

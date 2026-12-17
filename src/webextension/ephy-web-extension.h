@@ -184,6 +184,10 @@ void                   ephy_web_extension_save_local_storage              (EphyW
 
 void                   ephy_web_extension_clear_local_storage             (EphyWebExtension *self);
 
+JsonNode              *ephy_web_extension_get_session_storage              (EphyWebExtension *self);
+
+void                   ephy_web_extension_clear_session_storage            (EphyWebExtension *self);
+
 JsonNode              *ephy_web_extension_get_sync_storage                (EphyWebExtension *self);
 
 void                   ephy_web_extension_save_sync_storage               (EphyWebExtension *self);
