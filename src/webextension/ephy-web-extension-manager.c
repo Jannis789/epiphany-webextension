@@ -1657,6 +1657,88 @@ typedef struct {
   guint64 window_id;
 } WindowAddedCallbackData;
 
+/* Dispatch tabs.onUpdated (tabId, changeInfo, tab) to @web_extension. */
+static void
+emit_tabs_on_updated (EphyWebExtensionManager *manager,
+                      EphyWebExtension        *web_extension,
+                      EphyWebView             *view,
+                      const char              *status)
+{
+  g_autoptr (JsonBuilder) builder = json_builder_new ();
+  g_autoptr (JsonNode) change_info = NULL;
+  g_autoptr (JsonNode) tab = NULL;
+  g_autofree char *json = NULL;
+  const char *uri = webkit_web_view_get_uri (WEBKIT_WEB_VIEW (view));
+
+  json_builder_begin_object (builder);
+  json_builder_set_member_name (builder, "status");
+  json_builder_add_string_value (builder, status);
+  if (uri) {
+    json_builder_set_member_name (builder, "url");
+    json_builder_add_string_value (builder, uri);
+  }
+  json_builder_end_object (builder);
+  change_info = json_builder_get_root (builder);
+
+  tab = ephy_web_extension_api_tabs_create_tab_object (web_extension, view);
+
+  json = g_strdup_printf ("%ld, %s, %s",
+                          ephy_web_view_get_uid (view),
+                          json_to_string (change_info, FALSE),
+                          json_to_string (tab, FALSE));
+  ephy_web_extension_manager_emit_in_extension_views (manager, web_extension, "tabs.onUpdated", json);
+}
+
+/* Dispatch webNavigation.onCommitted for the main frame of @view. */
+static void
+emit_web_navigation_on_committed (EphyWebExtensionManager *manager,
+                                  EphyWebExtension        *web_extension,
+                                  EphyWebView             *view)
+{
+  g_autoptr (JsonBuilder) builder = json_builder_new ();
+  g_autoptr (JsonNode) root = NULL;
+  g_autofree char *json = NULL;
+  const char *uri = webkit_web_view_get_uri (WEBKIT_WEB_VIEW (view));
+
+  json_builder_begin_object (builder);
+  json_builder_set_member_name (builder, "tabId");
+  json_builder_add_int_value (builder, ephy_web_view_get_uid (view));
+  json_builder_set_member_name (builder, "frameId");
+  json_builder_add_int_value (builder, 0);
+  json_builder_set_member_name (builder, "url");
+  json_builder_add_string_value (builder, uri ? uri : "");
+  json_builder_end_object (builder);
+  root = json_builder_get_root (builder);
+
+  json = json_to_string (root, FALSE);
+  ephy_web_extension_manager_emit_in_extension_views (manager, web_extension, "webNavigation.onCommitted", json);
+}
+
+static void
+on_tab_load_changed (WebKitWebView   *web_view,
+                     WebKitLoadEvent  load_event,
+                     gpointer         user_data)
+{
+  EphyWebExtensionManager *manager = ephy_web_extension_manager_get_default ();
+  EphyWebExtension *web_extension = user_data;
+
+  switch (load_event) {
+    case WEBKIT_LOAD_STARTED:
+      emit_tabs_on_updated (manager, web_extension, EPHY_WEB_VIEW (web_view), "loading");
+      break;
+    case WEBKIT_LOAD_REDIRECTED:
+    case WEBKIT_LOAD_COMMITTED:
+      emit_web_navigation_on_committed (manager, web_extension, EPHY_WEB_VIEW (web_view));
+      emit_tabs_on_updated (manager, web_extension, EPHY_WEB_VIEW (web_view), "loading");
+      break;
+    case WEBKIT_LOAD_FINISHED:
+      emit_tabs_on_updated (manager, web_extension, EPHY_WEB_VIEW (web_view), "complete");
+      break;
+    default:
+      break;
+  }
+}
+
 static void
 on_page_attached (AdwTabView *self,
                   AdwTabPage *page,
@@ -1670,6 +1752,7 @@ on_page_attached (AdwTabView *self,
   EphyWebView *view;
 
   view = ephy_embed_get_web_view (EPHY_EMBED (embed));
+  g_signal_connect (view, "load-changed", G_CALLBACK (on_tab_load_changed), web_extension);
   json = ephy_web_extension_api_tabs_create_tab_object (web_extension, view);
   ephy_web_extension_manager_emit_in_extension_views (manager, web_extension, "tabs.onCreated", json_to_string (json, FALSE));
 }
@@ -1687,8 +1770,35 @@ on_page_detached (AdwTabView *self,
   EphyWebView *view;
 
   view = ephy_embed_get_web_view (EPHY_EMBED (embed));
+  g_signal_handlers_disconnect_by_func (view, G_CALLBACK (on_tab_load_changed), web_extension);
   tab_json = g_strdup_printf ("%ld", ephy_web_view_get_uid (view));
   ephy_web_extension_manager_emit_in_extension_views (manager, web_extension, "tabs.onRemoved", tab_json);
+}
+
+static void
+on_tab_view_selected_page_changed (AdwTabView *tab_view,
+                                   GParamSpec *pspec,
+                                   gpointer    user_data)
+{
+  EphyWebExtensionManager *manager = ephy_web_extension_manager_get_default ();
+  EphyWebExtension *web_extension = user_data;
+  g_autofree char *json = NULL;
+  AdwTabPage *page = adw_tab_view_get_selected_page (tab_view);
+  GtkWidget *embed;
+  EphyWebView *view;
+  EphyWindow *window;
+
+  if (!page)
+    return;
+
+  embed = adw_tab_page_get_child (page);
+  view = ephy_embed_get_web_view (EPHY_EMBED (embed));
+  window = EPHY_WINDOW (gtk_widget_get_root (GTK_WIDGET (view)));
+
+  json = g_strdup_printf ("{\"tabId\": %ld, \"windowId\": %ld}",
+                          ephy_web_view_get_uid (view),
+                          ephy_window_get_uid (window));
+  ephy_web_extension_manager_emit_in_extension_views (manager, web_extension, "tabs.onActivated", json);
 }
 
 static gboolean
@@ -1712,6 +1822,17 @@ application_window_added_timeout_cb (gpointer user_data)
   adw_tab_view = ephy_tab_view_get_tab_view (tab_view);
   g_signal_connect (G_OBJECT (adw_tab_view), "page-attached", G_CALLBACK (on_page_attached), data->web_extension);
   g_signal_connect (G_OBJECT (adw_tab_view), "page-detached", G_CALLBACK (on_page_detached), data->web_extension);
+  g_signal_connect (G_OBJECT (adw_tab_view), "notify::selected-page", G_CALLBACK (on_tab_view_selected_page_changed), data->web_extension);
+
+  /* Tabs which already exist never emitted page-attached, so hook them up
+   * for navigation events manually. */
+  for (int i = 0; i < adw_tab_view_get_n_pages (adw_tab_view); i++) {
+    AdwTabPage *page = adw_tab_view_get_nth_page (adw_tab_view, i);
+    GtkWidget *embed = adw_tab_page_get_child (page);
+    EphyWebView *view = ephy_embed_get_web_view (EPHY_EMBED (embed));
+
+    g_signal_connect (view, "load-changed", G_CALLBACK (on_tab_load_changed), data->web_extension);
+  }
 
   return G_SOURCE_REMOVE;
 }
@@ -1754,6 +1875,7 @@ application_window_removed_cb (EphyShell        *shell,
   adw_tab_view = ephy_tab_view_get_tab_view (tab_view);
   g_signal_handlers_disconnect_by_func (G_OBJECT (adw_tab_view), G_CALLBACK (on_page_attached), web_extension);
   g_signal_handlers_disconnect_by_func (G_OBJECT (adw_tab_view), G_CALLBACK (on_page_detached), web_extension);
+  g_signal_handlers_disconnect_by_func (G_OBJECT (adw_tab_view), G_CALLBACK (on_tab_view_selected_page_changed), web_extension);
 }
 
 static void
