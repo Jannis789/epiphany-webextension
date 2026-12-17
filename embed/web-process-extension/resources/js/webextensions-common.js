@@ -14,6 +14,95 @@ if (typeof self.requestIdleCallback !== 'function') {
     };
 }
 
+/* Firefox content scripts can access the page's main world through
+ * self.wrappedJSObject (an XPCOM feature). WebKit's isolated worlds have no
+ * such bridge, but they share the DOM with the page, so a synchronous
+ * <script> element round-trip through a data attribute can evaluate an
+ * expression in the main world and serialize the result back. uBlock
+ * Origin's scriptlet injector relies on this to verify that its main-world
+ * injection succeeded. */
+if (typeof self.wrappedJSObject === 'undefined' &&
+    location.protocol !== 'ephy-webextension:') {
+    const ephy_wjo_evaluate = function (expression) {
+        const marker = 'data-ephy-wjo-' + Math.random ().toString (36).slice (2);
+        const root = document.documentElement;
+        const script = document.createElement ('script');
+        let raw;
+
+        if (!root)
+            return undefined;
+
+        try {
+            script.textContent = '(function(){' +
+                'var d=document.documentElement;' +
+                'try{' +
+                'var v=(' + expression + ');' +
+                'var r;' +
+                'if(v===undefined){r="u";}' +
+                'else if(v===null){r="n";}' +
+                'else{try{r="v"+JSON.stringify(v);}catch(e){r="o";}}' +
+                'd.setAttribute(' + JSON.stringify (marker) + ',r);' +
+                '}catch(e){d.setAttribute(' + JSON.stringify (marker) + ',"e");}' +
+                '})();';
+            (document.head || document.documentElement).appendChild (script);
+        } catch (e) {
+            return undefined;
+        }
+
+        if (script.parentNode)
+            script.remove ();
+        script.textContent = '';
+
+        raw = root.getAttribute (marker);
+        root.removeAttribute (marker);
+        if (typeof raw !== 'string' || raw.length === 0)
+            return undefined;
+        switch (raw[0]) {
+        case 'n':
+            return null;
+        case 'v':
+            try {
+                return JSON.parse (raw.slice (1));
+            } catch (e) {
+                return undefined;
+            }
+        default:
+            return undefined;
+        }
+    };
+
+    self.wrappedJSObject = new Proxy (Object.create (null), {
+        get: function (target, prop) {
+            if (typeof prop !== 'string')
+                return undefined;
+            return ephy_wjo_evaluate ('self[' + JSON.stringify (prop) + ']');
+        },
+        set: function (target, prop, value) {
+            let json;
+            if (typeof prop !== 'string')
+                return false;
+            try {
+                json = JSON.stringify (value);
+            } catch (e) {
+                return false;
+            }
+            ephy_wjo_evaluate ('(self[' + JSON.stringify (prop) + ']=' + json + ')');
+            return true;
+        },
+        deleteProperty: function (target, prop) {
+            if (typeof prop !== 'string')
+                return false;
+            ephy_wjo_evaluate ('(delete self[' + JSON.stringify (prop) + '])');
+            return true;
+        },
+        has: function (target, prop) {
+            if (typeof prop !== 'string')
+                return false;
+            return ephy_wjo_evaluate ('(' + JSON.stringify (prop) + ' in self)') === true;
+        },
+    });
+}
+
 window.browser = {};
 
 class EphyEventListener {

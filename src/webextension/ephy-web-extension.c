@@ -407,11 +407,17 @@ web_extension_content_script_build (EphyWebExtension          *self,
 
   for (guint i = 0; i < content_script->js->len; i++) {
     WebKitUserScript *user_script;
-    char *js_data;
+    const char *file = g_ptr_array_index (content_script->js, i);
+    g_autofree char *js_data = NULL;
 
-    js_data = ephy_web_extension_get_resource_as_string (self, g_ptr_array_index (content_script->js, i));
-    if (!js_data)
+    /* Manifest paths are conventionally written with a leading '/', while
+     * loaded resources are keyed by their path relative to the extension
+     * directory. */
+    js_data = ephy_web_extension_get_resource_as_string (self, file[0] == '/' ? file + 1 : file);
+    if (!js_data) {
+      LOG ("Skipping content script %s: resource not found", file);
       continue;
+    }
 
     user_script = webkit_user_script_new_for_world (js_data,
                                                     content_script->injected_frames,
