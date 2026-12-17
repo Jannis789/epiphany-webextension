@@ -39,6 +39,7 @@
 #include "api/runtime.h"
 #include "api/storage.h"
 #include "api/tabs.h"
+#include "api/webrequest.h"
 #include "api/windows.h"
 #include "ephy-browser-action.h"
 #include "ephy-debug.h"
@@ -93,6 +94,7 @@ EphyWebExtensionApiHandler api_handlers[] = {
   {"runtime", ephy_web_extension_api_runtime_handler},
   {"storage", ephy_web_extension_api_storage_handler},
   {"tabs", ephy_web_extension_api_tabs_handler},
+  {"webRequest", ephy_web_extension_api_webrequest_handler},
   {"windows", ephy_web_extension_api_windows_handler},
   {NULL, NULL},
 };
@@ -289,6 +291,7 @@ ephy_webextension_scheme_cb (WebKitURISchemeRequest *request,
   const char *initating_host;
   const unsigned char *data;
   gsize length;
+  g_autofree char *content_type = NULL;
 
   uri = g_uri_parse (webkit_uri_scheme_request_get_uri (request),
                      G_URI_FLAGS_PARSE_RELAXED | G_URI_FLAGS_ENCODED_PATH | G_URI_FLAGS_SCHEME_NORMALIZE,
@@ -341,8 +344,9 @@ ephy_webextension_scheme_cb (WebKitURISchemeRequest *request,
     return;
   }
 
+  content_type = g_content_type_guess (g_uri_get_path (uri), NULL, 0, NULL);
   stream = g_memory_input_stream_new_from_data (data, length, NULL);
-  webkit_uri_scheme_request_finish (request, stream, length, NULL);
+  webkit_uri_scheme_request_finish (request, stream, length, content_type);
 }
 
 static void
@@ -423,6 +427,7 @@ ephy_web_extension_manager_init (EphyWebExtensionManager *self)
                                                          "ephy-webextension");
 
   ephy_web_extension_api_downloads_init (self);
+  ephy_web_extension_api_webrequest_init ();
 }
 
 EphyWebExtensionManager *
@@ -976,6 +981,7 @@ on_web_extension_api_handler_finish (EphyWebExtension *web_extension,
   WebKitUserMessage *reply;
 
   if (error) {
+    g_warning ("WebExtension API handler failed: %s", error->message);
     respond_with_error (data->message, error->message);
   } else {
     reply = webkit_user_message_new ("", g_variant_new_string (json ? json : ""));
@@ -1090,16 +1096,37 @@ content_scripts_handle_user_message (WebKitWebView     *web_view,
   gboolean is_reply;
   gboolean is_send_message;
   gboolean is_storage;
+  gboolean is_port;
 
   if (!name || !g_str_has_prefix (name, "WebExtensions."))
     return FALSE;
 
   action = name + strlen ("WebExtensions.");
+
+  /* Network interception requests come from a web page (not from a content
+   * script) and have to be answered by all active extensions. */
+  if (strcmp (action, "webRequest._beforeRequest") == 0) {
+    parameters = webkit_user_message_get_parameters (message);
+    g_assert (parameters && g_variant_is_of_type (parameters, G_VARIANT_TYPE ("(sts)")));
+    g_variant_get (parameters, "(&st&s)", &extension_guid, &frame_id, &json_string);
+    json = json_from_string (json_string, &error);
+    if (!json || !JSON_NODE_HOLDS_ARRAY (json)) {
+      respond_with_error (message, "Invalid function arguments");
+      return TRUE;
+    }
+    json_args = json_node_get_array (json);
+    json_array_seal (json_args);
+    return ephy_web_extension_api_webrequest_page_message (web_view, message, action, json_args);
+  }
+
   is_reply = strcmp (action, "runtime._sendMessageReply") == 0;
   is_send_message = strcmp (action, "runtime.sendMessage") == 0;
   is_storage = g_str_has_prefix (action, "storage.");
+  is_port = strcmp (action, "runtime.connect") == 0 ||
+            strcmp (action, "runtime._portPostMessage") == 0 ||
+            strcmp (action, "runtime._portDisconnect") == 0;
 
-  if (!is_reply && !is_send_message && !is_storage)
+  if (!is_reply && !is_send_message && !is_storage && !is_port)
     return FALSE;
 
   parameters = webkit_user_message_get_parameters (message);
@@ -1147,7 +1174,7 @@ content_scripts_handle_user_message (WebKitWebView     *web_view,
     return TRUE;
   }
 
-  if (is_send_message) {
+  if (is_send_message || is_port) {
     data = api_handler_data_new (web_extension, web_view, frame_id, message, json);
     task = g_task_new (web_extension, NULL, (GAsyncReadyCallback)on_web_extension_api_handler_finish, NULL);
     g_task_set_source_tag (task, content_scripts_handle_user_message);
@@ -1399,7 +1426,11 @@ ephy_web_extensions_manager_create_web_extensions_webview (EphyWebExtension *web
     webkit_web_context_register_uri_scheme (web_context, "ephy-webextension", ephy_webextension_scheme_cb, NULL, NULL);
     webkit_security_manager_register_uri_scheme_as_secure (webkit_web_context_get_security_manager (web_context),
                                                            "ephy-webextension");
-    g_signal_connect_object (web_context, "initialize-web-process-extensions", G_CALLBACK (init_web_extension_api), web_extension, G_CONNECT_DEFAULT);
+    /* The web process extensions directory must be configured before the
+     * first web process of this context launches. Doing it only from the
+     * "initialize-web-process-extensions" signal handler is too late for
+     * that first process, so configure the context immediately. */
+    init_web_extension_api (web_context, web_extension);
   }
 
   web_view = g_object_new (WEBKIT_TYPE_WEB_VIEW,
@@ -1407,7 +1438,6 @@ ephy_web_extensions_manager_create_web_extensions_webview (EphyWebExtension *web
                            "settings", settings,
                            "related-view", background_view,
                            "default-content-security-policy", ephy_web_extension_get_content_security_policy (web_extension),
-                           "web-extension-mode", WEBKIT_WEB_EXTENSION_MODE_MANIFESTV2,
                            NULL);
 
   webkit_web_view_set_cors_allowlist (WEBKIT_WEB_VIEW (web_view), ephy_web_extension_get_host_permissions (web_extension));
@@ -1647,6 +1677,88 @@ typedef struct {
   guint64 window_id;
 } WindowAddedCallbackData;
 
+/* Dispatch tabs.onUpdated (tabId, changeInfo, tab) to @web_extension. */
+static void
+emit_tabs_on_updated (EphyWebExtensionManager *manager,
+                      EphyWebExtension        *web_extension,
+                      EphyWebView             *view,
+                      const char              *status)
+{
+  g_autoptr (JsonBuilder) builder = json_builder_new ();
+  g_autoptr (JsonNode) change_info = NULL;
+  g_autoptr (JsonNode) tab = NULL;
+  g_autofree char *json = NULL;
+  const char *uri = webkit_web_view_get_uri (WEBKIT_WEB_VIEW (view));
+
+  json_builder_begin_object (builder);
+  json_builder_set_member_name (builder, "status");
+  json_builder_add_string_value (builder, status);
+  if (uri) {
+    json_builder_set_member_name (builder, "url");
+    json_builder_add_string_value (builder, uri);
+  }
+  json_builder_end_object (builder);
+  change_info = json_builder_get_root (builder);
+
+  tab = ephy_web_extension_api_tabs_create_tab_object (web_extension, view);
+
+  json = g_strdup_printf ("%ld, %s, %s",
+                          ephy_web_view_get_uid (view),
+                          json_to_string (change_info, FALSE),
+                          json_to_string (tab, FALSE));
+  ephy_web_extension_manager_emit_in_extension_views (manager, web_extension, "tabs.onUpdated", json);
+}
+
+/* Dispatch webNavigation.onCommitted for the main frame of @view. */
+static void
+emit_web_navigation_on_committed (EphyWebExtensionManager *manager,
+                                  EphyWebExtension        *web_extension,
+                                  EphyWebView             *view)
+{
+  g_autoptr (JsonBuilder) builder = json_builder_new ();
+  g_autoptr (JsonNode) root = NULL;
+  g_autofree char *json = NULL;
+  const char *uri = webkit_web_view_get_uri (WEBKIT_WEB_VIEW (view));
+
+  json_builder_begin_object (builder);
+  json_builder_set_member_name (builder, "tabId");
+  json_builder_add_int_value (builder, ephy_web_view_get_uid (view));
+  json_builder_set_member_name (builder, "frameId");
+  json_builder_add_int_value (builder, 0);
+  json_builder_set_member_name (builder, "url");
+  json_builder_add_string_value (builder, uri ? uri : "");
+  json_builder_end_object (builder);
+  root = json_builder_get_root (builder);
+
+  json = json_to_string (root, FALSE);
+  ephy_web_extension_manager_emit_in_extension_views (manager, web_extension, "webNavigation.onCommitted", json);
+}
+
+static void
+on_tab_load_changed (WebKitWebView   *web_view,
+                     WebKitLoadEvent  load_event,
+                     gpointer         user_data)
+{
+  EphyWebExtensionManager *manager = ephy_web_extension_manager_get_default ();
+  EphyWebExtension *web_extension = user_data;
+
+  switch (load_event) {
+    case WEBKIT_LOAD_STARTED:
+      emit_tabs_on_updated (manager, web_extension, EPHY_WEB_VIEW (web_view), "loading");
+      break;
+    case WEBKIT_LOAD_REDIRECTED:
+    case WEBKIT_LOAD_COMMITTED:
+      emit_web_navigation_on_committed (manager, web_extension, EPHY_WEB_VIEW (web_view));
+      emit_tabs_on_updated (manager, web_extension, EPHY_WEB_VIEW (web_view), "loading");
+      break;
+    case WEBKIT_LOAD_FINISHED:
+      emit_tabs_on_updated (manager, web_extension, EPHY_WEB_VIEW (web_view), "complete");
+      break;
+    default:
+      break;
+  }
+}
+
 static void
 on_page_attached (AdwTabView *self,
                   AdwTabPage *page,
@@ -1660,6 +1772,7 @@ on_page_attached (AdwTabView *self,
   EphyWebView *view;
 
   view = ephy_embed_get_web_view (EPHY_EMBED (embed));
+  g_signal_connect (view, "load-changed", G_CALLBACK (on_tab_load_changed), web_extension);
   json = ephy_web_extension_api_tabs_create_tab_object (web_extension, view);
   ephy_web_extension_manager_emit_in_extension_views (manager, web_extension, "tabs.onCreated", json_to_string (json, FALSE));
 }
@@ -1677,8 +1790,35 @@ on_page_detached (AdwTabView *self,
   EphyWebView *view;
 
   view = ephy_embed_get_web_view (EPHY_EMBED (embed));
+  g_signal_handlers_disconnect_by_func (view, G_CALLBACK (on_tab_load_changed), web_extension);
   tab_json = g_strdup_printf ("%ld", ephy_web_view_get_uid (view));
   ephy_web_extension_manager_emit_in_extension_views (manager, web_extension, "tabs.onRemoved", tab_json);
+}
+
+static void
+on_tab_view_selected_page_changed (AdwTabView *tab_view,
+                                   GParamSpec *pspec,
+                                   gpointer    user_data)
+{
+  EphyWebExtensionManager *manager = ephy_web_extension_manager_get_default ();
+  EphyWebExtension *web_extension = user_data;
+  g_autofree char *json = NULL;
+  AdwTabPage *page = adw_tab_view_get_selected_page (tab_view);
+  GtkWidget *embed;
+  EphyWebView *view;
+  EphyWindow *window;
+
+  if (!page)
+    return;
+
+  embed = adw_tab_page_get_child (page);
+  view = ephy_embed_get_web_view (EPHY_EMBED (embed));
+  window = EPHY_WINDOW (gtk_widget_get_root (GTK_WIDGET (view)));
+
+  json = g_strdup_printf ("{\"tabId\": %ld, \"windowId\": %ld}",
+                          ephy_web_view_get_uid (view),
+                          ephy_window_get_uid (window));
+  ephy_web_extension_manager_emit_in_extension_views (manager, web_extension, "tabs.onActivated", json);
 }
 
 static gboolean
@@ -1702,6 +1842,17 @@ application_window_added_timeout_cb (gpointer user_data)
   adw_tab_view = ephy_tab_view_get_tab_view (tab_view);
   g_signal_connect (G_OBJECT (adw_tab_view), "page-attached", G_CALLBACK (on_page_attached), data->web_extension);
   g_signal_connect (G_OBJECT (adw_tab_view), "page-detached", G_CALLBACK (on_page_detached), data->web_extension);
+  g_signal_connect (G_OBJECT (adw_tab_view), "notify::selected-page", G_CALLBACK (on_tab_view_selected_page_changed), data->web_extension);
+
+  /* Tabs which already exist never emitted page-attached, so hook them up
+   * for navigation events manually. */
+  for (int i = 0; i < adw_tab_view_get_n_pages (adw_tab_view); i++) {
+    AdwTabPage *page = adw_tab_view_get_nth_page (adw_tab_view, i);
+    GtkWidget *embed = adw_tab_page_get_child (page);
+    EphyWebView *view = ephy_embed_get_web_view (EPHY_EMBED (embed));
+
+    g_signal_connect (view, "load-changed", G_CALLBACK (on_tab_load_changed), data->web_extension);
+  }
 
   return G_SOURCE_REMOVE;
 }
@@ -1744,6 +1895,7 @@ application_window_removed_cb (EphyShell        *shell,
   adw_tab_view = ephy_tab_view_get_tab_view (tab_view);
   g_signal_handlers_disconnect_by_func (G_OBJECT (adw_tab_view), G_CALLBACK (on_page_attached), web_extension);
   g_signal_handlers_disconnect_by_func (G_OBJECT (adw_tab_view), G_CALLBACK (on_page_detached), web_extension);
+  g_signal_handlers_disconnect_by_func (G_OBJECT (adw_tab_view), G_CALLBACK (on_tab_view_selected_page_changed), web_extension);
 }
 
 static void

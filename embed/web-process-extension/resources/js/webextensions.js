@@ -17,8 +17,64 @@ window.browser.commands = {
     onCommand: new EphyEventListener (),
 };
 
+// https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/webRequest
+// onBeforeRequest is dispatched synchronously from the UI process when a
+// network request is about to be sent (web process send-request signal).
+// The remaining events accept listeners/filters; `filterResponseData` is
+// deliberately NOT defined so that feature-detecting extensions (e.g.
+// uBlock Origin) gracefully disable response filtering.
+window.browser.webRequest = {
+    onBeforeRequest: new EphyWebRequestEvent ('onBeforeRequest'),
+    onBeforeSendHeaders: new EphyWebRequestEvent ('onBeforeSendHeaders'),
+    onSendHeaders: new EphyWebRequestEvent ('onSendHeaders'),
+    onHeadersReceived: new EphyWebRequestEvent ('onHeadersReceived'),
+    onAuthRequired: new EphyWebRequestEvent ('onAuthRequired'),
+    onBeforeRedirect: new EphyWebRequestEvent ('onBeforeRedirect'),
+    onResponseStarted: new EphyWebRequestEvent ('onResponseStarted'),
+    onCompleted: new EphyWebRequestEvent ('onCompleted'),
+    onErrorOccurred: new EphyWebRequestEvent ('onErrorOccurred'),
+    handlerBehaviorChanged: function (...args) { return ephy_message ('webRequest.handlerBehaviorChanged', args); },
+    MAX_HANDLER_BEHAVIOR_CHANGED_CALLS_PER_10_MINUTES: 20,
+    ResourceType: {
+        MAIN_FRAME: 'main_frame',
+        SUB_FRAME: 'sub_frame',
+        STYLESHEET: 'stylesheet',
+        SCRIPT: 'script',
+        IMAGE: 'image',
+        OBJECT: 'object',
+        XMLHTTPREQUEST: 'xmlhttprequest',
+        XHR: 'xmlhttprequest',
+        MEDIA: 'media',
+        FONT: 'font',
+        WEBSOCKET: 'websocket',
+        PING: 'ping',
+        CSP_REPORT: 'csp_report',
+        IMAGES: 'images',
+        WEB_MANIFEST: 'web_manifest',
+        SPECULATIVE: 'speculative',
+        OTHER: 'other',
+    },
+};
+
+// https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/webNavigation
+// Events are placeholders as well: nothing is dispatched yet.
+window.browser.webNavigation = {
+    onBeforeNavigate: new EphyEventListener (),
+    onCommitted: new EphyEventListener (),
+    onDOMContentLoaded: new EphyEventListener (),
+    onCompleted: new EphyEventListener (),
+    onErrorOccurred: new EphyEventListener (),
+    onCreatedNavigationTarget: new EphyEventListener (),
+    onReferenceFragmentUpdated: new EphyEventListener (),
+    onHistoryStateUpdated: new EphyEventListener (),
+};
+
 window.browser.windows = {
+    onFocusChanged: new EphyEventListener (),
+    onCreated: new EphyEventListener (),
     onRemoved: new EphyEventListener (),
+    WINDOW_ID_NONE: -1,
+    WINDOW_ID_CURRENT: -1,
 };
 
 window.browser.tabs = {
@@ -108,6 +164,9 @@ window.browser.browserAction = {
     onClicked: new EphyEventListener (),
     setBadgeText: function (...args) { return ephy_message ('browserAction.setBadgeText', args); },
     setBadgeBackgroundColor: function (...args) { return ephy_message ('browserAction.setBadgeBackgroundColor', args); },
+    setIcon: function (...args) { return ephy_message ('browserAction.setIcon', args); },
+    setTitle: function (...args) { return ephy_message ('browserAction.setTitle', args); },
+    setBadgeTextColor: function (...args) { return ephy_message ('browserAction.setBadgeTextColor', args); },
 };
 
 window.browser.permissions = {

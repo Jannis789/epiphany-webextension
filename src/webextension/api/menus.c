@@ -711,7 +711,7 @@ ephy_web_extension_api_menus_create_context_menu (EphyWebExtension    *self,
 static EphyWebExtensionApiHandler menus_handlers[] = {
   {"create", menus_handler_create},
   {"remove", menus_handler_remove},
-  {"remove_all", menus_handler_remove_all},
+  {"removeAll", menus_handler_remove_all},
 };
 
 void

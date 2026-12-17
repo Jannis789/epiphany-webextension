@@ -83,6 +83,11 @@ struct _EphyWebExtension {
   char *default_locale;
   char *author;
   char *homepage_url;
+  char *name;
+  char *short_name;
+  char *version;
+  char *description;
+  GHashTable *icons;
 
   char *content_security_policy;
   GList *content_scripts;
@@ -107,6 +112,8 @@ struct _EphyWebExtension {
 G_DEFINE_QUARK (web - extension - error - quark, web_extension_error)
 
 G_DEFINE_FINAL_TYPE (EphyWebExtension, ephy_web_extension, G_TYPE_OBJECT)
+
+static void web_extension_custom_css_free (WebExtensionCustomCSS *css);
 
 static gboolean is_supported_scheme (const char *scheme);
 
@@ -193,6 +200,57 @@ web_extension_options_ui_free (WebExtensionOptionsUI *options_ui)
   g_free (options_ui);
 }
 
+static GdkPixbuf *
+ephy_web_extension_get_icon_from_manifest (EphyWebExtension *self,
+                                           gint64            size)
+{
+  g_autoptr (GError) error = NULL;
+  g_autoptr (GdkPixbufLoader) loader = NULL;
+  GHashTableIter iter;
+  gpointer key, value;
+  const char *best_path = NULL;
+  gint64 best_size = 0;
+  gboolean best_fits = FALSE;
+  const unsigned char *data;
+  gsize length;
+
+  if (!self->icons)
+    return NULL;
+
+  /* Prefer the largest icon fitting into the requested size. If none fits,
+   * use the smallest one that is larger than requested. */
+  g_hash_table_iter_init (&iter, self->icons);
+  while (g_hash_table_iter_next (&iter, &key, &value)) {
+    gint64 icon_size = g_ascii_strtoll ((const char *)key, NULL, 10);
+    gboolean fits = icon_size > 0 && icon_size <= size;
+
+    if (!best_path ||
+        (fits && !best_fits) ||
+        (fits == best_fits && (fits ? icon_size > best_size : icon_size < best_size))) {
+      best_path = value;
+      best_size = icon_size;
+      best_fits = fits;
+    }
+  }
+
+  if (!best_path)
+    return NULL;
+
+  data = ephy_web_extension_get_resource (self, best_path, &length);
+  if (!data)
+    return NULL;
+
+  loader = gdk_pixbuf_loader_new ();
+  gdk_pixbuf_loader_write (loader, data, length, &error);
+  if (error)
+    return NULL;
+
+  if (!gdk_pixbuf_loader_close (loader, &error) && error)
+    return NULL;
+
+  return gdk_pixbuf_copy (gdk_pixbuf_loader_get_pixbuf (loader));
+}
+
 GdkPixbuf *
 ephy_web_extension_get_icon (EphyWebExtension *self,
                              gint64            size)
@@ -200,6 +258,9 @@ ephy_web_extension_get_icon (EphyWebExtension *self,
   g_autoptr (GError) error = NULL;
   g_autoptr (GdkPixbufLoader) loader = NULL;
   GBytesIcon *icon;
+
+  if (!self->extension)
+    return ephy_web_extension_get_icon_from_manifest (self, size);
 
   icon = G_BYTES_ICON (webkit_web_extension_get_icon (self->extension, size, size));
   if (!icon)
@@ -219,26 +280,43 @@ ephy_web_extension_get_icon (EphyWebExtension *self,
 const char *
 ephy_web_extension_get_name (EphyWebExtension *self)
 {
-  return webkit_web_extension_get_display_name (self->extension);
+  if (self->extension)
+    return webkit_web_extension_get_display_name (self->extension);
+
+  /* WebKitGTK built without ENABLE_WK_WEB_EXTENSIONS provides no engine
+   * and webkit_web_extension_new() returns NULL. Fall back to the values
+   * parsed from the manifest ourselves. */
+  return self->name;
 }
 
 const char *
 ephy_web_extension_get_short_name (EphyWebExtension *self)
 {
-  const gchar *short_name = webkit_web_extension_get_display_short_name (self->extension);
+  const gchar *short_name;
+
+  if (!self->extension)
+    return self->short_name ? self->short_name : self->name;
+
+  short_name = webkit_web_extension_get_display_short_name (self->extension);
   return short_name ? short_name : webkit_web_extension_get_display_name (self->extension);
 }
 
 const char *
 ephy_web_extension_get_version (EphyWebExtension *self)
 {
-  return webkit_web_extension_get_display_version (self->extension);
+  if (self->extension)
+    return webkit_web_extension_get_display_version (self->extension);
+
+  return self->version;
 }
 
 const char *
 ephy_web_extension_get_description (EphyWebExtension *self)
 {
-  return webkit_web_extension_get_display_description (self->extension);
+  if (self->extension)
+    return webkit_web_extension_get_display_description (self->extension);
+
+  return self->description;
 }
 
 const char *
@@ -331,11 +409,17 @@ web_extension_content_script_build (EphyWebExtension          *self,
 
   for (guint i = 0; i < content_script->js->len; i++) {
     WebKitUserScript *user_script;
-    char *js_data;
+    const char *file = g_ptr_array_index (content_script->js, i);
+    g_autofree char *js_data = NULL;
 
-    js_data = ephy_web_extension_get_resource_as_string (self, g_ptr_array_index (content_script->js, i));
-    if (!js_data)
+    /* Manifest paths are conventionally written with a leading '/', while
+     * loaded resources are keyed by their path relative to the extension
+     * directory. */
+    js_data = ephy_web_extension_get_resource_as_string (self, file[0] == '/' ? file + 1 : file);
+    if (!js_data) {
+      LOG ("Skipping content script %s: resource not found", file);
       continue;
+    }
 
     user_script = webkit_user_script_new_for_world (js_data,
                                                     content_script->injected_frames,
@@ -345,7 +429,6 @@ web_extension_content_script_build (EphyWebExtension          *self,
                                                     (const char * const *)content_script->block_list->pdata);
 
     content_script->user_scripts = g_list_append (content_script->user_scripts, user_script);
-    g_free (js_data);
   }
 }
 
@@ -882,6 +965,11 @@ ephy_web_extension_dispose (GObject *object)
   g_clear_pointer (&self->default_locale, g_free);
   g_clear_pointer (&self->author, g_free);
   g_clear_pointer (&self->homepage_url, g_free);
+  g_clear_pointer (&self->name, g_free);
+  g_clear_pointer (&self->short_name, g_free);
+  g_clear_pointer (&self->version, g_free);
+  g_clear_pointer (&self->description, g_free);
+  g_clear_pointer (&self->icons, g_hash_table_unref);
   g_clear_pointer (&self->local_storage_path, g_free);
   g_clear_pointer (&self->sync_storage_path, g_free);
   g_clear_pointer (&self->content_security_policy, g_free);
@@ -899,7 +987,7 @@ ephy_web_extension_dispose (GObject *object)
 
   g_clear_pointer (&self->page_action, web_extension_page_action_free);
   g_clear_pointer (&self->browser_action, web_extension_browser_action_free);
-  g_clear_list (&self->custom_css, (GDestroyNotify)webkit_user_style_sheet_unref);
+  g_clear_list (&self->custom_css, (GDestroyNotify)web_extension_custom_css_free);
 
   g_hash_table_destroy (self->page_action_map);
 
@@ -938,6 +1026,7 @@ ephy_web_extension_parse_manifest (EphyWebExtension  *self,
   JsonNode *root;
   JsonObject *root_object;
   JsonObject *child_object;
+  JsonObject *icons_object;
   JsonArray *child_array;
   gsize length = 0;
   const guchar *manifest;
@@ -980,8 +1069,43 @@ ephy_web_extension_parse_manifest (EphyWebExtension  *self,
   self->homepage_url = ephy_web_extension_manifest_get_localized_string (self, root_object, "homepage_url");
   self->author = ephy_web_extension_manifest_get_localized_string (self, root_object, "author");
 
+  /* These are normally provided by WebKitWebExtension, but are parsed here as
+   * well so extensions keep working with WebKitGTK builds that lack the
+   * WebExtensions engine (ENABLE_WK_WEB_EXTENSIONS=OFF), where
+   * webkit_web_extension_new() silently returns NULL.
+   */
+  self->name = ephy_web_extension_manifest_get_localized_string (self, root_object, "name");
+  self->short_name = ephy_web_extension_manifest_get_localized_string (self, root_object, "short_name");
+  self->version = g_strdup (ephy_json_object_get_string (root_object, "version"));
+  self->description = ephy_web_extension_manifest_get_localized_string (self, root_object, "description");
+
+  icons_object = ephy_json_object_get_object (root_object, "icons");
+  if (icons_object) {
+    GList *members = json_object_get_members (icons_object);
+
+    self->icons = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
+    for (GList *l = members; l; l = l->next) {
+      const char *icon_path = ephy_json_object_get_string (icons_object, l->data);
+
+      if (icon_path)
+        g_hash_table_insert (self->icons, g_strdup (l->data), g_strdup (icon_path));
+    }
+
+    /* Member names are owned by the JsonObject, so only the list container
+     * itself must be freed here. */
+    g_list_free (members);
+  }
+
   /* Default matches Firefox: https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/Content_Security_Policy#default_content_security_policy */
   self->content_security_policy = g_strdup (ephy_json_object_get_string (root_object, "content_security_policy"));
+  /* Manifest V3 allows content_security_policy to be an object with
+   * extension_pages/content_scripts keys instead of a plain string.
+   * https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/manifest.json/content_security_policy */
+  if (!self->content_security_policy) {
+    JsonObject *csp_object = ephy_json_object_get_object (root_object, "content_security_policy");
+    if (csp_object)
+      self->content_security_policy = g_strdup (ephy_json_object_get_string (csp_object, "extension_pages"));
+  }
   if (!self->content_security_policy)
     self->content_security_policy = g_strdup ("script-src 'self'; object-src 'self';");
 
@@ -1319,6 +1443,9 @@ ephy_web_extension_has_browser_action (EphyWebExtension *self)
 gboolean
 ephy_web_extension_has_background_web_view (EphyWebExtension *self)
 {
+  if (!self->extension)
+    return !!self->background_page;
+
   return webkit_web_extension_get_has_background_content (self->extension) || webkit_web_extension_get_has_persistent_background_content (self->extension);
 }
 
@@ -1348,6 +1475,14 @@ ephy_web_extension_get_browser_popup (EphyWebExtension *self)
   return self->browser_action->popup;
 }
 
+static void
+web_extension_custom_css_free (WebExtensionCustomCSS *css)
+{
+  g_clear_pointer (&css->style, webkit_user_style_sheet_unref);
+  g_clear_pointer (&css->code, g_free);
+  g_free (css);
+}
+
 WebExtensionCustomCSS *
 web_extension_custom_css_new (EphyWebExtension *self,
                               const char       *code)
@@ -1373,7 +1508,7 @@ ephy_web_extension_get_custom_css (EphyWebExtension *self,
 {
   WebExtensionCustomCSS *css = NULL;
 
-  for (GList *list = self->custom_css; list && list->data; list = list->data) {
+  for (GList *list = self->custom_css; list; list = list->next) {
     css = list->data;
 
     if (strcmp (css->code, code) == 0)
@@ -1453,6 +1588,137 @@ is_supported_scheme (const char *scheme)
   return FALSE;
 }
 
+/* Implements the match pattern syntax used by WebExtensions:
+ * https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/Match_patterns
+ * Used when WebKitGTK is built without the WebExtensions engine and
+ * WebKitWebExtensionMatchPattern is only a stub that always fails. */
+
+static gboolean
+ephy_web_extension_glob_match (const char *pattern,
+                               const char *string)
+{
+  while (*pattern) {
+    if (*pattern == '*') {
+      pattern++;
+
+      if (!*pattern)
+        return TRUE;
+
+      for (const char *candidate = string;; candidate++) {
+        if (ephy_web_extension_glob_match (pattern, candidate))
+          return TRUE;
+
+        if (!*candidate)
+          break;
+      }
+
+      return FALSE;
+    }
+
+    if (*string != *pattern)
+      return FALSE;
+
+    pattern++;
+    string++;
+  }
+
+  return *string == '\0';
+}
+
+static gboolean
+ephy_web_extension_host_match (const char *pattern,
+                               const char *host)
+{
+  g_autofree char *lower_pattern = NULL;
+  g_autofree char *lower_host = NULL;
+
+  if (!pattern || !host)
+    return FALSE;
+
+  if (g_strcmp0 (pattern, "*") == 0)
+    return TRUE;
+
+  lower_pattern = g_ascii_strdown (pattern, -1);
+  lower_host = g_ascii_strdown (host, -1);
+
+  if (g_str_has_prefix (lower_pattern, "*.")) {
+    const char *domain = lower_pattern + 2;
+    gsize domain_length = strlen (domain);
+    gsize host_length = strlen (lower_host);
+
+    /* Matches the domain itself and any of its subdomains. */
+    return g_str_has_suffix (lower_host, domain) &&
+           (host_length == domain_length ||
+            (host_length > domain_length && lower_host[host_length - domain_length - 1] == '.'));
+  }
+
+  return g_strcmp0 (lower_pattern, lower_host) == 0;
+}
+
+static gboolean
+ephy_web_extension_match_pattern_matches (const char *rule,
+                                          const char *uri_string)
+{
+  g_autoptr (GUri) uri = NULL;
+  g_autofree char *pattern_host = NULL;
+  g_autofree char *path_and_query = NULL;
+  const char *separator;
+  const char *pattern_path;
+  const char *scheme;
+  const char *host;
+  const char *path;
+  const char *query;
+
+  uri = g_uri_parse (uri_string, G_URI_FLAGS_PARSE_RELAXED | G_URI_FLAGS_ENCODED_PATH | G_URI_FLAGS_SCHEME_NORMALIZE, NULL);
+  if (!uri)
+    return FALSE;
+
+  scheme = g_uri_get_scheme (uri);
+
+  if (g_strcmp0 (rule, "<all_urls>") == 0) {
+    return scheme && (g_strcmp0 (scheme, "http") == 0 ||
+                      g_strcmp0 (scheme, "https") == 0 ||
+                      g_strcmp0 (scheme, "ws") == 0 ||
+                      g_strcmp0 (scheme, "wss") == 0 ||
+                      g_strcmp0 (scheme, "ftp") == 0 ||
+                      g_strcmp0 (scheme, "file") == 0);
+  }
+
+  separator = strstr (rule, "://");
+  if (!separator)
+    return FALSE;
+
+  if (separator - rule == 1 && rule[0] == '*') {
+    if (g_strcmp0 (scheme, "http") != 0 && g_strcmp0 (scheme, "https") != 0)
+      return FALSE;
+  } else {
+    g_autofree char *pattern_scheme = g_ascii_strdown (rule, separator - rule);
+
+    if (g_strcmp0 (pattern_scheme, scheme) != 0)
+      return FALSE;
+  }
+
+  pattern_path = strchr (separator + 3, '/');
+  if (!pattern_path)
+    return FALSE;
+
+  pattern_host = g_strndup (separator + 3, pattern_path - (separator + 3));
+
+  host = g_uri_get_host (uri);
+  if (!ephy_web_extension_host_match (pattern_host, host ? host : ""))
+    return FALSE;
+
+  path = g_uri_get_path (uri);
+  query = g_uri_get_query (uri);
+  path_and_query = g_strconcat (path ? path : "/", query ? "?" : "", query ? query : "", NULL);
+
+  /* A lone slash is treated like a slash followed by a wildcard. */
+  if (g_strcmp0 (pattern_path, "/") == 0)
+    return TRUE;
+
+  return ephy_web_extension_glob_match (pattern_path, path_and_query);
+}
+
 gboolean
 ephy_web_extension_rule_matches_uri (const char *rule,
                                      GUri       *uri)
@@ -1479,12 +1745,14 @@ ephy_web_extension_rule_matches_uri (const char *rule,
   }
 
   match_pattern = webkit_web_extension_match_pattern_new_with_string (rule, &error);
-  if (!match_pattern || error) {
-    g_warning ("Failed to parse rule '%s': %s", rule, error ? error->message : "Invalid match pattern");
-    return FALSE;
-  }
+  if (match_pattern && !error)
+    return webkit_web_extension_match_pattern_matches_url (match_pattern, uri_string, WEBKIT_WEB_EXTENSION_MATCH_PATTERN_OPTIONS_NONE);
 
-  return webkit_web_extension_match_pattern_matches_url (match_pattern, uri_string, WEBKIT_WEB_EXTENSION_MATCH_PATTERN_OPTIONS_NONE);
+  /* WebKitGTK built without ENABLE_WK_WEB_EXTENSIONS provides only a stub
+   * of WebKitWebExtensionMatchPattern that fails without an error, so fall
+   * back to our own implementation of the match pattern syntax. */
+  g_clear_error (&error);
+  return ephy_web_extension_match_pattern_matches (rule, uri_string);
 }
 
 static gboolean

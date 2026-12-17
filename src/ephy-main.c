@@ -43,6 +43,7 @@
 #include "ephy-shell.h"
 #include "ephy-string.h"
 #include "ephy-web-app-utils.h"
+#include "webextension/api/webrequest.h"
 
 static gboolean open_in_new_window = FALSE;
 
@@ -450,6 +451,10 @@ main (int   argc,
                                         session_filename,
                                         arguments);
   g_strfreev (arguments);
+  /* Start the blocking webRequest verdict channel before any web
+   * process is spawned for the first page. */
+  ephy_web_extension_api_webrequest_init ();
+
   ephy_shell = ephy_shell_get_default ();
   ephy_shell_set_startup_context (ephy_shell, ctx);
 

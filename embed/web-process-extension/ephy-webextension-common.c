@@ -85,6 +85,23 @@ on_send_message_finish (WebKitWebPage *page,
   (void)ret;
 }
 
+/* Convert a WebKit frame to the frame id exposed by the WebExtensions API.
+ * The top-level frame is always identified by frameId 0, while webkit_frame_get_id()
+ * returns an opaque 64-bit identifier (which also does not fit into a JS number). */
+static guint64
+get_extension_frame_id (WebKitWebPage *page,
+                        WebKitFrame   *frame)
+{
+  G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+  WebKitFrame *main_frame = webkit_web_page_get_main_frame (page);
+  G_GNUC_END_IGNORE_DEPRECATIONS
+
+  if (main_frame && frame == main_frame)
+    return 0;
+
+  return webkit_frame_get_id (frame);
+}
+
 static void
 ephy_send_message (const char *function_name,
                    JSCValue   *function_args,
@@ -109,7 +126,7 @@ ephy_send_message (const char *function_name,
   args_json = jsc_value_to_json (function_args, 0);
   message_name = g_strconcat ("WebExtensions.", function_name, NULL);
   message = webkit_user_message_new (message_name,
-                                     g_variant_new ("(sts)", send_message_data->guid, webkit_frame_get_id (send_message_data->frame), args_json));
+                                     g_variant_new ("(sts)", send_message_data->guid, get_extension_frame_id (send_message_data->page, send_message_data->frame), args_json));
 
   webkit_web_page_send_message_to_view (send_message_data->page, message, NULL,
                                         (GAsyncReadyCallback)on_send_message_finish,
@@ -124,6 +141,13 @@ js_getmessage (const char *message,
   JsonObject *translation = NULL;
 
   if (!translations)
+    return g_strdup (message);
+
+  /* Keys missing from the loaded locale must not be fatal: json-glib
+   * asserts on unknown members and the web process runs with fatal
+   * criticals, which would crash the whole page. Fall back to the key
+   * itself like Firefox falls back to default_locale/unknown keys. */
+  if (!json_object_has_member (translations, message))
     return g_strdup (message);
 
   translation = json_object_get_object_member (translations, message);

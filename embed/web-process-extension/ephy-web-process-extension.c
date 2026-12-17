@@ -22,9 +22,12 @@
 
 #include "ephy-web-process-extension.h"
 
+#include <errno.h>
+#include <poll.h>
 #include <string.h>
 
 #include <gio/gio.h>
+#include <gio/gunixsocketaddress.h>
 #include <glib/gi18n.h>
 #include <glib/gprintf.h>
 #include <gtk/gtk.h>
@@ -620,6 +623,309 @@ web_page_received_message (WebKitWebPage     *web_page,
 
 /* ================ End Content Script API ================ */
 
+
+/* ================ WebRequest support (web process side) ================ */
+
+/* Synchronous WebRequest verdict channel.
+ *
+ * WebKit emits send-request from inside WebCore loaders, where running a
+ * nested GLib main loop is fatal: pumping IPC there re-enters WebCore
+ * (FrameLoader::checkCompleted) while a ScriptDisallowedScope is active
+ * and aborts the web process. Instead each web process connects once to
+ * a private Unix socket of the UI process, which hands back a client
+ * token. A request is announced with the usual WebKitUserMessage (so the
+ * UI process knows the tab and the extension views) and the verdict
+ * comes back as a single line on the socket. The web process waits for
+ * it with poll()/read() without touching its event loop. */
+static GSocketConnection *web_request_connection;
+static char *web_request_token;
+static guint64 next_web_request_id = 0;
+static guint web_request_depth = 0;
+
+static gboolean
+read_line_with_timeout (GSocketConnection *connection,
+                        int                timeout_ms,
+                        char              *buffer,
+                        gsize              buffer_size)
+{
+  GInputStream *input = g_io_stream_get_input_stream (G_IO_STREAM (connection));
+  int fd = g_socket_get_fd (g_socket_connection_get_socket (connection));
+  gsize offset = 0;
+
+  while (offset + 1 < buffer_size) {
+    struct pollfd pfd = { .fd = fd, .events = POLLIN };
+    int ret;
+    char c;
+    g_autoptr (GError) error = NULL;
+    gssize n;
+
+    do {
+      ret = poll (&pfd, 1, timeout_ms);
+    } while (ret < 0 && errno == EINTR);
+
+    if (ret <= 0)
+      return FALSE;
+
+    n = g_input_stream_read (input, &c, 1, NULL, &error);
+
+    if (n != 1)
+      return FALSE;
+    if (c == '\n')
+      break;
+    buffer[offset++] = c;
+  }
+
+  buffer[offset] = '\0';
+  return TRUE;
+}
+
+static void
+reset_web_request_connection (void)
+{
+  g_clear_object (&web_request_connection);
+  g_clear_pointer (&web_request_token, g_free);
+}
+
+static gboolean
+ensure_web_request_connection (void)
+{
+  g_autofree char *default_path = NULL;
+  char line[256];
+  const char *path;
+  g_autoptr (GSocket) socket = NULL;
+  g_autoptr (GSocketAddress) address = NULL;
+  g_autoptr (GError) error = NULL;
+  GSocketConnection *connection;
+
+  if (web_request_connection && web_request_token)
+    return TRUE;
+
+  path = g_getenv ("EPHY_WEBREQUEST_SOCKET");
+  if (!path || !*path) {
+    default_path = g_build_filename (g_get_user_cache_dir (), "epiphany-webrequest.sock", NULL);
+    path = default_path;
+  }
+
+  address = g_unix_socket_address_new (path);
+  socket = g_socket_new (G_SOCKET_FAMILY_UNIX, G_SOCKET_TYPE_STREAM, G_SOCKET_PROTOCOL_DEFAULT, &error);
+  if (!socket || !g_socket_connect (socket, address, NULL, &error)) {
+    g_debug ("WebRequest: could not connect to UI process: %s",
+             error ? error->message : "unknown error");
+    return FALSE;
+  }
+  connection = g_socket_connection_factory_create_connection (socket);
+  if (!connection) {
+    g_debug ("WebRequest: could not create connection");
+    return FALSE;
+  }
+
+  if (!read_line_with_timeout (connection, 3000, line, sizeof (line)) ||
+      !g_str_has_prefix (line, "TOKEN ")) {
+    g_debug ("WebRequest: handshake with UI process failed");
+    g_object_unref (connection);
+    return FALSE;
+  }
+
+  web_request_connection = connection;
+  web_request_token = g_strdup (line + strlen ("TOKEN "));
+  return TRUE;
+}
+
+static const char *
+request_header (SoupMessageHeaders *headers,
+                const char         *name)
+{
+  if (!headers || !name)
+    return NULL;
+
+  return soup_message_headers_get_one (headers, name);
+}
+
+static const char *
+guess_request_type (WebKitWebPage *page,
+                    WebKitURIRequest *request)
+{
+  SoupMessageHeaders *headers = webkit_uri_request_get_http_headers (request);
+  const char *uri = webkit_uri_request_get_uri (request);
+  const char *dest = request_header (headers, "Sec-Fetch-Dest");
+  const char *accept = request_header (headers, "Accept");
+  const char *referer = request_header (headers, "Referer");
+  gboolean document_loaded = GPOINTER_TO_INT (g_object_get_data (G_OBJECT (page), "ephy-webrequest-document-loaded"));
+
+  if (dest) {
+    if (g_strcmp0 (dest, "document") == 0)
+      return "main_frame";
+    if (g_strcmp0 (dest, "iframe") == 0 || g_strcmp0 (dest, "frame") == 0)
+      return "sub_frame";
+    if (g_strcmp0 (dest, "script") == 0 || g_strcmp0 (dest, "worker") == 0 ||
+        g_strcmp0 (dest, "sharedworker") == 0 || g_strcmp0 (dest, "serviceworker") == 0)
+      return "script";
+    if (g_strcmp0 (dest, "style") == 0)
+      return "stylesheet";
+    if (g_strcmp0 (dest, "image") == 0)
+      return "image";
+    if (g_strcmp0 (dest, "font") == 0)
+      return "font";
+    if (g_strcmp0 (dest, "audio") == 0 || g_strcmp0 (dest, "video") == 0 ||
+        g_strcmp0 (dest, "track") == 0)
+      return "media";
+    if (g_strcmp0 (dest, "empty") == 0)
+      return "xmlhttprequest";
+    if (g_strcmp0 (dest, "embed") == 0 || g_strcmp0 (dest, "object") == 0)
+      return "object";
+  }
+
+  if (accept) {
+    if (g_strstr_len (accept, -1, "text/html") || g_strstr_len (accept, -1, "application/xhtml+xml")) {
+      if (!referer)
+        return "main_frame";
+      return "sub_frame";
+    }
+    if (g_strstr_len (accept, -1, "text/css"))
+      return "stylesheet";
+    if (g_strstr_len (accept, -1, "image/"))
+      return "image";
+    if (g_strstr_len (accept, -1, "font/") || g_strstr_len (accept, -1, "application/font"))
+      return "font";
+    if (g_strstr_len (accept, -1, "javascript"))
+      return "script";
+    if (g_strstr_len (accept, -1, "audio/") || g_strstr_len (accept, -1, "video/"))
+      return "media";
+  }
+
+  if (uri) {
+    g_autofree char *path = NULL;
+    const char *query = strchr (uri, '?');
+    path = g_strndup (uri, query ? (gsize)(query - uri) : strlen (uri));
+    if (g_str_has_suffix (path, ".css"))
+      return "stylesheet";
+    if (g_str_has_suffix (path, ".js") || g_str_has_suffix (path, ".mjs"))
+      return "script";
+    if (g_str_has_suffix (path, ".png") || g_str_has_suffix (path, ".jpg") ||
+        g_str_has_suffix (path, ".jpeg") || g_str_has_suffix (path, ".gif") ||
+        g_str_has_suffix (path, ".webp") || g_str_has_suffix (path, ".svg") ||
+        g_str_has_suffix (path, ".ico"))
+      return "image";
+    if (g_str_has_suffix (path, ".woff") || g_str_has_suffix (path, ".woff2") ||
+        g_str_has_suffix (path, ".ttf") || g_str_has_suffix (path, ".otf"))
+      return "font";
+    if (g_str_has_suffix (path, ".mp4") || g_str_has_suffix (path, ".webm") ||
+        g_str_has_suffix (path, ".mp3") || g_str_has_suffix (path, ".ogg"))
+      return "media";
+    if (g_str_has_suffix (path, ".html") || g_str_has_suffix (path, ".htm"))
+      return document_loaded ? "sub_frame" : "main_frame";
+  }
+
+  return "other";
+}
+
+static gboolean
+web_page_send_request (WebKitWebPage        *web_page,
+                       WebKitURIRequest     *request,
+                       WebKitURIResponse    *redirected_response,
+                       EphyWebProcessExtension *extension)
+{
+  const char *uri;
+  const char *method;
+  const char *type;
+  const char *document_uri;
+  g_autoptr (JsonBuilder) builder = json_builder_new ();
+  g_autoptr (JsonNode) root = NULL;
+  g_autofree char *details_json = NULL;
+  g_autofree char *args_json = NULL;
+  g_autofree char *request_id = NULL;
+  WebKitUserMessage *message;
+  char verdict[4096];
+  gboolean cancelled = FALSE;
+  char *redirect_url = NULL;
+
+  if (PAGE_IS_EXTENSION (web_page) || !extension)
+    return FALSE;
+
+  uri = webkit_uri_request_get_uri (request);
+  if (!uri || !*uri)
+    return FALSE;
+
+  if (g_str_has_prefix (uri, "data:") || g_str_has_prefix (uri, "blob:") ||
+      g_str_has_prefix (uri, "about:") || g_str_has_prefix (uri, "javascript:"))
+    return FALSE;
+
+  if (web_request_depth >= 8)
+    return FALSE;
+
+  if (!ensure_web_request_connection ())
+    return FALSE;
+
+  method = webkit_uri_request_get_http_method (request);
+  type = guess_request_type (web_page, request);
+  document_uri = webkit_web_page_get_uri (web_page);
+
+  request_id = g_strdup_printf ("%llu", (unsigned long long)++next_web_request_id);
+
+  json_builder_begin_object (builder);
+  json_builder_set_member_name (builder, "url");
+  json_builder_add_string_value (builder, uri);
+  json_builder_set_member_name (builder, "method");
+  json_builder_add_string_value (builder, method ? method : "GET");
+  json_builder_set_member_name (builder, "type");
+  json_builder_add_string_value (builder, type);
+  json_builder_set_member_name (builder, "requestId");
+  json_builder_add_string_value (builder, request_id);
+  json_builder_set_member_name (builder, "frameId");
+  json_builder_add_int_value (builder, g_strcmp0 (type, "sub_frame") == 0 ? 1 : 0);
+  json_builder_set_member_name (builder, "parentFrameId");
+  json_builder_add_int_value (builder, g_strcmp0 (type, "sub_frame") == 0 ? 0 : -1);
+  json_builder_set_member_name (builder, "timeStamp");
+  json_builder_add_double_value (builder, (double)g_get_real_time () / 1000.0);
+  if (document_uri && *document_uri) {
+    json_builder_set_member_name (builder, "documentUrl");
+    json_builder_add_string_value (builder, document_uri);
+    json_builder_set_member_name (builder, "originUrl");
+    json_builder_add_string_value (builder, document_uri);
+  }
+  json_builder_end_object (builder);
+  root = json_builder_get_root (builder);
+  details_json = json_to_string (root, FALSE);
+  args_json = g_strdup_printf ("[%s,\"%s\"]", details_json, web_request_token);
+
+  message = webkit_user_message_new ("WebExtensions.webRequest._beforeRequest",
+                                     g_variant_new ("(sts)", "", (guint64)0, args_json));
+
+  web_request_depth++;
+  webkit_web_page_send_message_to_view (web_page, message, extension->cancellable,
+                                        NULL, NULL);
+
+  if (read_line_with_timeout (web_request_connection, 3000, verdict, sizeof (verdict))) {
+    if (g_strcmp0 (verdict, "CANCEL") == 0) {
+      cancelled = TRUE;
+    } else if (g_str_has_prefix (verdict, "REDIRECT ")) {
+      redirect_url = g_strdup (verdict + strlen ("REDIRECT "));
+    }
+  } else {
+    g_debug ("WebRequest: no verdict from UI process");
+    reset_web_request_connection ();
+  }
+  web_request_depth--;
+
+  if (cancelled) {
+    g_free (redirect_url);
+    return TRUE;
+  }
+  if (redirect_url) {
+    webkit_uri_request_set_uri (request, redirect_url);
+    g_free (redirect_url);
+  }
+
+  return FALSE;
+}
+
+static void
+on_web_request_document_loaded (WebKitWebPage *web_page,
+                                gpointer       user_data)
+{
+  g_object_set_data (G_OBJECT (web_page), "ephy-webrequest-document-loaded", GINT_TO_POINTER (1));
+}
+
 /* ================ WebExtension API ================ */
 
 static void
@@ -709,6 +1015,12 @@ ephy_web_process_extension_page_created_cb (EphyWebProcessExtension *extension,
                       extension);
     g_signal_connect (web_page, "document-loaded",
                       G_CALLBACK (on_document_loaded_cb),
+                      extension);
+    g_signal_connect (web_page, "document-loaded",
+                      G_CALLBACK (on_web_request_document_loaded),
+                      NULL);
+    g_signal_connect (web_page, "send-request",
+                      G_CALLBACK (web_page_send_request),
                       extension);
   }
 }
