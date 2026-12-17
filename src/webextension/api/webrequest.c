@@ -5,13 +5,27 @@
 
 #include "webrequest.h"
 
+#include <gio/gio.h>
+#include <gio/gunixsocketaddress.h>
+#include <glib/gstdio.h>
+
 #include "ephy-embed-utils.h"
 #include "ephy-json-utils.h"
 #include "ephy-web-extension-manager.h"
 #include "ephy-web-view.h"
 
+/* Web processes wait for the blocking verdict over this private Unix
+ * socket instead of pumping their own main loop while inside WebCore's
+ * send-request signal (see ephy-web-process-extension.c). Each web
+ * process receives a token on connect; the request message carries the
+ * token so the reply can be written back to the right connection. */
+static GSocketListener *webrequest_listener;
+static GHashTable *webrequest_clients;
+static guint next_client_token_id;
+
 typedef struct {
   WebKitUserMessage *message;
+  char *client_token;
   guint pending;
   gboolean cancel;
   char *redirect_url;
@@ -21,18 +35,107 @@ static void
 page_request_query_free (PageRequestQuery *query)
 {
   g_clear_object (&query->message);
+  g_clear_pointer (&query->client_token, g_free);
   g_clear_pointer (&query->redirect_url, g_free);
   g_free (query);
 }
 
 static void
-send_before_request_reply (WebKitUserMessage *message,
-                           gboolean           cancel,
-                           const char        *redirect_url)
+on_webrequest_client_connected (GObject      *source_object,
+                                GAsyncResult *result,
+                                gpointer      user_data)
+{
+  GSocketListener *listener = G_SOCKET_LISTENER (source_object);
+  g_autoptr (GError) error = NULL;
+  GSocketConnection *connection;
+  g_autofree char *token = NULL;
+  g_autofree char *line = NULL;
+  GOutputStream *output;
+  gsize written;
+
+  connection = g_socket_listener_accept_finish (listener, result, NULL, &error);
+  if (connection) {
+    token = g_strdup_printf ("%u-%u", (guint)getpid (), ++next_client_token_id);
+    line = g_strdup_printf ("TOKEN %s\n", token);
+    output = g_io_stream_get_output_stream (G_IO_STREAM (connection));
+
+    if (g_output_stream_write_all (output, line, strlen (line), &written, NULL, &error)) {
+      g_hash_table_replace (webrequest_clients, g_strdup (token), connection);
+    } else {
+      g_debug ("WebRequest: failed to greet client: %s", error ? error->message : "unknown error");
+      g_object_unref (connection);
+    }
+  } else if (error && !g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+    g_debug ("WebRequest: accept failed: %s", error->message);
+  }
+
+  if (listener == webrequest_listener)
+    g_socket_listener_accept_async (listener, NULL, on_webrequest_client_connected, NULL);
+}
+
+void
+ephy_web_extension_api_webrequest_init (void)
+{
+  g_autofree char *path = NULL;
+  g_autoptr (GSocketAddress) address = NULL;
+  g_autoptr (GError) error = NULL;
+
+  if (webrequest_listener)
+    return;
+
+  /* The WebKit sandbox hides XDG_RUNTIME_DIR, but bind-mounts the
+   * user cache dir read-write, so both sides can reach this socket. */
+  path = g_build_filename (g_get_user_cache_dir (), "epiphany-webrequest.sock", NULL);
+  g_unlink (path);
+
+  webrequest_listener = g_socket_listener_new ();
+  address = g_unix_socket_address_new (path);
+  if (!g_socket_listener_add_address (webrequest_listener, address,
+                                      G_SOCKET_TYPE_STREAM, G_SOCKET_PROTOCOL_DEFAULT,
+                                      NULL, NULL, &error)) {
+    g_warning ("WebRequest: cannot listen on %s: %s", path, error->message);
+    g_clear_object (&webrequest_listener);
+    return;
+  }
+
+  g_setenv ("EPHY_WEBREQUEST_SOCKET", path, TRUE);
+  webrequest_clients = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_object_unref);
+  g_socket_listener_accept_async (webrequest_listener, NULL, on_webrequest_client_connected, NULL);
+}
+
+static void
+send_before_request_reply (PageRequestQuery *query,
+                           gboolean          cancel,
+                           const char         *redirect_url)
 {
   g_autofree char *result = NULL;
   WebKitUserMessage *reply;
 
+  /* Deliver the verdict to the blocked web process over its synchronous channel. */
+  if (query->client_token && webrequest_clients) {
+    GSocketConnection *connection = g_hash_table_lookup (webrequest_clients, query->client_token);
+
+    if (connection) {
+      g_autofree char *line = NULL;
+      g_autoptr (GError) error = NULL;
+      GOutputStream *output = g_io_stream_get_output_stream (G_IO_STREAM (connection));
+      gsize written;
+
+      if (cancel)
+        line = g_strdup ("CANCEL\n");
+      else if (redirect_url && *redirect_url)
+        line = g_strdup_printf ("REDIRECT %s\n", redirect_url);
+      else
+        line = g_strdup ("ALLOW\n");
+
+      if (!g_output_stream_write_all (output, line, strlen (line), &written, NULL, &error)) {
+        g_debug ("WebRequest: failed to send verdict: %s", error ? error->message : "unknown error");
+        g_hash_table_remove (webrequest_clients, query->client_token);
+      }
+    }
+  }
+
+  /* Also complete the WebKit user message so WebKit can release it. */
   if (cancel)
     result = g_strdup ("{\"cancel\":true}");
   else if (redirect_url && *redirect_url) {
@@ -42,7 +145,7 @@ send_before_request_reply (WebKitUserMessage *message,
     result = g_strdup ("");
 
   reply = webkit_user_message_new ("", g_variant_new_string (result));
-  webkit_user_message_send_reply (message, reply);
+  webkit_user_message_send_reply (query->message, reply);
 }
 
 static void
@@ -75,7 +178,7 @@ on_background_request_dispatch (GObject      *source,
   }
 
   if (g_atomic_int_dec_and_test ((gint *)&query->pending)) {
-    send_before_request_reply (query->message, query->cancel, query->redirect_url);
+    send_before_request_reply (query, query->cancel, query->redirect_url);
     page_request_query_free (query);
   }
 }
@@ -99,9 +202,22 @@ ephy_web_extension_api_webrequest_page_message (WebKitWebView     *web_view,
   if (g_strcmp0 (action, "webRequest._beforeRequest") != 0)
     return FALSE;
 
+  ephy_web_extension_api_webrequest_init ();
+
+  query = g_new0 (PageRequestQuery, 1);
+  query->message = g_object_ref (message);
+
+  if (json_array_get_length (args) > 1) {
+    JsonNode *token_node = json_array_get_element (args, 1);
+    if (token_node && JSON_NODE_HOLDS_VALUE (token_node) &&
+        json_node_get_value_type (token_node) == G_TYPE_STRING)
+      query->client_token = g_strdup (json_node_get_string (token_node));
+  }
+
   details = ephy_json_array_get_object (args, 0);
   if (!details) {
-    send_before_request_reply (message, FALSE, NULL);
+    send_before_request_reply (query, FALSE, NULL);
+    page_request_query_free (query);
     return TRUE;
   }
 
@@ -121,8 +237,6 @@ ephy_web_extension_api_webrequest_page_message (WebKitWebView     *web_view,
                             "return f._dispatchBlocking(%s);}catch(e){console.error(e);return '';}})()",
                             details_json);
 
-  query = g_new0 (PageRequestQuery, 1);
-  query->message = g_object_ref (message);
   query->pending = 0;
 
   extensions = ephy_web_extension_manager_get_web_extensions (manager);
@@ -147,7 +261,7 @@ ephy_web_extension_api_webrequest_page_message (WebKitWebView     *web_view,
   }
 
   if (query->pending == 0) {
-    send_before_request_reply (message, FALSE, NULL);
+    send_before_request_reply (query, FALSE, NULL);
     page_request_query_free (query);
   }
 

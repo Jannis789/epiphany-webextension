@@ -427,6 +427,7 @@ ephy_web_extension_manager_init (EphyWebExtensionManager *self)
                                                          "ephy-webextension");
 
   ephy_web_extension_api_downloads_init (self);
+  ephy_web_extension_api_webrequest_init ();
 }
 
 EphyWebExtensionManager *
