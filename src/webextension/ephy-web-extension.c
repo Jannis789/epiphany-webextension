@@ -1155,7 +1155,12 @@ ephy_web_extension_parse_manifest (EphyWebExtension  *self,
   if ((child_object = ephy_json_object_get_object (root_object, "page_action")))
     web_extension_parse_page_action (self, child_object);
 
-  if ((child_object = ephy_json_object_get_object (root_object, "browser_action")))
+  /* Manifest V3 renamed browser_action to action: same toolbar button,
+   * same default_title/default_popup keys. */
+  child_object = ephy_json_object_get_object (root_object, "browser_action");
+  if (!child_object)
+    child_object = ephy_json_object_get_object (root_object, "action");
+  if (child_object)
     web_extension_parse_browser_action (self, child_object);
 
   if ((child_object = ephy_json_object_get_object (root_object, "options_ui")))

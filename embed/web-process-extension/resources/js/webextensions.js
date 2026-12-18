@@ -169,6 +169,9 @@ window.browser.browserAction = {
     setBadgeTextColor: function (...args) { return ephy_message ('browserAction.setBadgeTextColor', args); },
 };
 
+/* Manifest V3 renamed browserAction to action. */
+window.browser.action = window.browser.browserAction;
+
 window.browser.permissions = {
     contains: function (...args) { return ephy_message ('permissions.contains', args); },
     getAll: function (...args) { return ephy_message ('permissions.getAll', args); },

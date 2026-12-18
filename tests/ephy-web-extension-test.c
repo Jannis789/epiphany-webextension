@@ -61,6 +61,7 @@ typedef struct {
   const char *expected_csp;
   const char *expected_name;
   const char *expected_version;
+  const char *expected_browser_popup;
   gboolean expect_icon;
   gboolean failed;
 } LoadTest;
@@ -84,6 +85,10 @@ load_cb (GObject      *source_object,
       g_assert_cmpstr (ephy_web_extension_get_name (web_extension), ==, test->expected_name);
     if (test->expected_version)
       g_assert_cmpstr (ephy_web_extension_get_version (web_extension), ==, test->expected_version);
+    if (test->expected_browser_popup) {
+      g_assert_true (ephy_web_extension_has_browser_action (web_extension));
+      g_assert_cmpstr (ephy_web_extension_get_browser_popup (web_extension), ==, test->expected_browser_popup);
+    }
     if (test->expect_icon) {
       g_autoptr (GdkPixbuf) icon = ephy_web_extension_get_icon (web_extension, 32);
 
@@ -217,6 +222,40 @@ test_ephy_manifest_metadata (void)
 }
 
 static void
+test_ephy_browser_action_mv2 (void)
+{
+  /* Manifest V2: the toolbar button is declared as browser_action. */
+  test_load_extension (
+      "{"
+      "\"manifest_version\": 2,"
+      "\"name\": \"mv2-action\","
+      "\"version\": \"1.0\","
+      "\"browser_action\": {"
+      "  \"default_title\": \"MV2\","
+      "  \"default_popup\": \"popup.html\""
+      "}"
+      "}",
+      (LoadTest) { .expected_browser_popup = "popup.html" });
+}
+
+static void
+test_ephy_action_mv3 (void)
+{
+  /* Manifest V3: browser_action was renamed to action; same popup keys. */
+  test_load_extension (
+      "{"
+      "\"manifest_version\": 3,"
+      "\"name\": \"mv3-action\","
+      "\"version\": \"1.0\","
+      "\"action\": {"
+      "  \"default_title\": \"MV3\","
+      "  \"default_popup\": \"popup/index.html\""
+      "}"
+      "}",
+      (LoadTest) { .expected_browser_popup = "popup/index.html" });
+}
+
+static void
 test_ephy_rule_matches_uri (void)
 {
   g_autoptr (GUri) uri = NULL;
@@ -264,6 +303,8 @@ main (int   argc,
   g_test_add_func ("/lib/ephy-web-extension/csp/mv2-string", test_ephy_csp_mv2_string);
   g_test_add_func ("/lib/ephy-web-extension/csp/default", test_ephy_csp_default);
   g_test_add_func ("/lib/ephy-web-extension/manifest/metadata", test_ephy_manifest_metadata);
+  g_test_add_func ("/lib/ephy-web-extension/manifest/browser-action-mv2", test_ephy_browser_action_mv2);
+  g_test_add_func ("/lib/ephy-web-extension/manifest/action-mv3", test_ephy_action_mv3);
   g_test_add_func ("/lib/ephy-web-extension/rule_matches_uri", test_ephy_rule_matches_uri);
 
   ret = g_test_run ();
