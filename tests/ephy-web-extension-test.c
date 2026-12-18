@@ -62,6 +62,9 @@ typedef struct {
   const char *expected_name;
   const char *expected_version;
   const char *expected_browser_popup;
+  gboolean expect_managed_storage;
+  const char *expected_managed_app_key;
+  const char *expected_managed_remote_path;
   gboolean expect_icon;
   gboolean failed;
 } LoadTest;
@@ -88,6 +91,15 @@ load_cb (GObject      *source_object,
     if (test->expected_browser_popup) {
       g_assert_true (ephy_web_extension_has_browser_action (web_extension));
       g_assert_cmpstr (ephy_web_extension_get_browser_popup (web_extension), ==, test->expected_browser_popup);
+    }
+    if (test->expect_managed_storage) {
+      JsonObject *managed = ephy_web_extension_get_managed_storage (web_extension);
+
+      g_assert_nonnull (managed);
+      g_assert_cmpint (g_strcmp0 (json_object_get_string_member_with_default (managed, "appKey", NULL),
+                                  test->expected_managed_app_key), ==, 0);
+      g_assert_cmpint (g_strcmp0 (json_object_get_string_member_with_default (managed, "remotePath", NULL),
+                                  test->expected_managed_remote_path), ==, 0);
     }
     if (test->expect_icon) {
       g_autoptr (GdkPixbuf) icon = ephy_web_extension_get_icon (web_extension, 32);
@@ -256,6 +268,53 @@ test_ephy_action_mv3 (void)
 }
 
 static void
+test_ephy_managed_storage (void)
+{
+  /* Host deploy: <config>/managed-storage/<extension-id>.json in the same
+   * native manifest shape Firefox uses; only the data object is exposed. */
+  g_autofree char *dir = g_build_filename (ephy_config_dir (), "managed-storage", NULL);
+  g_autofree char *path = g_build_filename (dir, "managed-test@example.com.json", NULL);
+
+  g_assert_cmpint (g_mkdir_with_parents (dir, 0755), ==, 0);
+  g_assert_true (g_file_set_contents (path,
+                                      "{"
+                                      "\"name\": \"managed-test@example.com\","
+                                      "\"description\": \"test deploy\","
+                                      "\"type\": \"storage\","
+                                      "\"data\": { \"appKey\": \"abc123\", \"remotePath\": \"/kdbx/test.kdbx\" }"
+                                      "}",
+                                      -1, NULL));
+
+  test_load_extension (
+      "{"
+      "\"manifest_version\": 3,"
+      "\"name\": \"managed-test\","
+      "\"version\": \"1.0\","
+      "\"browser_specific_settings\": { \"gecko\": { \"id\": \"managed-test@example.com\" } }"
+      "}",
+      (LoadTest) { .expect_managed_storage = TRUE,
+                   .expected_managed_app_key = "abc123",
+                   .expected_managed_remote_path = "/kdbx/test.kdbx",
+                   });
+
+  g_assert_cmpint (g_remove (path), ==, 0);
+}
+
+static void
+test_ephy_managed_storage_missing (void)
+{
+  /* No host deploy file: managed storage is empty, not an error. */
+  test_load_extension (
+      "{"
+      "\"manifest_version\": 3,"
+      "\"name\": \"managed-missing\","
+      "\"version\": \"1.0\","
+      "\"browser_specific_settings\": { \"gecko\": { \"id\": \"managed-missing@example.com\" } }"
+      "}",
+      (LoadTest) { .expect_managed_storage = TRUE });
+}
+
+static void
 test_ephy_rule_matches_uri (void)
 {
   g_autoptr (GUri) uri = NULL;
@@ -305,6 +364,8 @@ main (int   argc,
   g_test_add_func ("/lib/ephy-web-extension/manifest/metadata", test_ephy_manifest_metadata);
   g_test_add_func ("/lib/ephy-web-extension/manifest/browser-action-mv2", test_ephy_browser_action_mv2);
   g_test_add_func ("/lib/ephy-web-extension/manifest/action-mv3", test_ephy_action_mv3);
+  g_test_add_func ("/lib/ephy-web-extension/manifest/managed-storage", test_ephy_managed_storage);
+  g_test_add_func ("/lib/ephy-web-extension/manifest/managed-storage-missing", test_ephy_managed_storage_missing);
   g_test_add_func ("/lib/ephy-web-extension/rule_matches_uri", test_ephy_rule_matches_uri);
 
   ret = g_test_run ();

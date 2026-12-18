@@ -80,6 +80,7 @@ struct _EphyWebExtension {
   char *manifest;
 
   char *guid;
+  char *extension_id;
   char *default_locale;
   char *author;
   char *homepage_url;
@@ -106,6 +107,7 @@ struct _EphyWebExtension {
   char *sync_storage_path;
   JsonNode *sync_storage;
   JsonNode *session_storage;
+  JsonNode *managed_storage;
   GHashTable *web_accessible_resources;
   GHashTable *commands;
 };
@@ -963,6 +965,7 @@ ephy_web_extension_dispose (GObject *object)
   g_clear_pointer (&self->base_location, g_free);
   g_clear_pointer (&self->manifest, g_free);
   g_clear_pointer (&self->guid, g_free);
+  g_clear_pointer (&self->extension_id, g_free);
   g_clear_pointer (&self->default_locale, g_free);
   g_clear_pointer (&self->author, g_free);
   g_clear_pointer (&self->homepage_url, g_free);
@@ -984,6 +987,7 @@ ephy_web_extension_dispose (GObject *object)
   g_clear_pointer (&self->local_storage, json_node_unref);
   g_clear_pointer (&self->sync_storage, json_node_unref);
   g_clear_pointer (&self->session_storage, json_node_unref);
+  g_clear_pointer (&self->managed_storage, json_node_unref);
   g_clear_pointer (&self->web_accessible_resources, g_hash_table_unref);
   g_clear_pointer (&self->commands, g_hash_table_unref);
 
@@ -1017,6 +1021,78 @@ ephy_web_extension_init (EphyWebExtension *self)
   g_ptr_array_add (self->host_permissions, g_strdup_printf ("ephy-webextension://%s/*", self->guid));
   /* This has to be NULL terminated as we pass it to webkit_web_view_set_cors_allowlist() directly. */
   g_ptr_array_add (self->host_permissions, NULL);
+}
+
+static char *
+web_extension_manifest_get_extension_id (JsonObject *root_object)
+{
+  JsonObject *settings = ephy_json_object_get_object (root_object, "browser_specific_settings");
+  JsonObject *gecko;
+  const char *id;
+
+  if (!settings)
+    return NULL;
+
+  gecko = ephy_json_object_get_object (settings, "gecko");
+  if (!gecko)
+    return NULL;
+
+  id = ephy_json_object_get_string (gecko, "id");
+
+  return id ? g_strdup (id) : NULL;
+}
+
+static JsonNode *
+web_extension_empty_storage_new (void)
+{
+  return json_node_init_object (json_node_alloc (), json_object_new ());
+}
+
+/* chrome.storage.managed is provisioned by the host, not the extension: a
+ * read-only file per extension at
+ * <config>/managed-storage/<extension-id>.json. It uses the same native
+ * manifest shape Firefox reads from ~/.mozilla/managed-storage:
+ *
+ *   { "name": "<extension-id>", "type": "storage", "data": { ... } }
+ *
+ * A missing, invalid or mismatching file leaves the area empty. */
+static JsonNode *
+web_extension_load_managed_storage (EphyWebExtension *self)
+{
+  g_autofree char *filename = NULL;
+  g_autofree char *path = NULL;
+  g_autofree char *contents = NULL;
+  g_autoptr (JsonNode) root = NULL;
+  g_autoptr (GError) error = NULL;
+  JsonObject *manifest;
+  JsonObject *data;
+
+  if (!self->extension_id)
+    return web_extension_empty_storage_new ();
+
+  filename = g_strdup_printf ("%s.json", self->extension_id);
+  path = g_build_filename (ephy_config_dir (), "managed-storage", filename, NULL);
+
+  if (!g_file_get_contents (path, &contents, NULL, NULL))
+    return web_extension_empty_storage_new ();
+
+  root = json_from_string (contents, &error);
+  if (error) {
+    g_warning ("Failed to parse managed storage %s: %s", path, error->message);
+    return web_extension_empty_storage_new ();
+  }
+
+  manifest = JSON_NODE_HOLDS_OBJECT (root) ? json_node_get_object (root) : NULL;
+  data = manifest ? ephy_json_object_get_object (manifest, "data") : NULL;
+  if (!data ||
+      g_strcmp0 (ephy_json_object_get_string (manifest, "name"), self->extension_id) != 0 ||
+      g_strcmp0 (ephy_json_object_get_string (manifest, "type"), "storage") != 0) {
+    g_warning ("Ignoring managed storage %s: expected name \"%s\", type \"storage\" and a data object",
+               path, self->extension_id);
+    return web_extension_empty_storage_new ();
+  }
+
+  return json_node_init_object (json_node_alloc (), json_object_ref (data));
 }
 
 static gboolean
@@ -1066,6 +1142,7 @@ ephy_web_extension_parse_manifest (EphyWebExtension  *self,
   }
 
   self->manifest = g_strndup ((char *)manifest, length);
+  self->extension_id = web_extension_manifest_get_extension_id (root_object);
   self->default_locale = g_strdup (ephy_json_object_get_string (root_object, "default_locale"));
 
   self->homepage_url = ephy_web_extension_manifest_get_localized_string (self, root_object, "homepage_url");
@@ -1145,6 +1222,8 @@ ephy_web_extension_parse_manifest (EphyWebExtension  *self,
 
   /* storage.session is kept in memory only and cleared when Epiphany exits. */
   self->session_storage = json_node_init_object (json_node_alloc (), json_object_new ());
+
+  self->managed_storage = web_extension_load_managed_storage (self);
 
   if ((child_array = ephy_json_object_get_array (root_object, "content_scripts")))
     json_array_foreach_element (child_array, web_extension_add_content_script, self);
@@ -1891,6 +1970,12 @@ void
 ephy_web_extension_clear_session_storage (EphyWebExtension *self)
 {
   self->session_storage = json_node_init_object (self->session_storage, json_object_new ());
+}
+
+JsonObject *
+ephy_web_extension_get_managed_storage (EphyWebExtension *self)
+{
+  return json_node_get_object (self->managed_storage);
 }
 
 JsonNode *

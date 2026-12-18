@@ -152,17 +152,16 @@ storage_handler_set (EphyWebExtensionSender *sender,
 }
 
 static void
-storage_handler_get (EphyWebExtensionSender *sender,
-                     const char             *method_name,
-                     JsonArray              *args,
-                     GTask                  *task)
+storage_return_get_result (JsonObject *storage_obj,
+                           JsonArray  *args,
+                           GTask      *task)
 {
-  JsonNode *storage = get_storage_for_method (sender->extension, method_name);
-  JsonObject *storage_obj = json_node_get_object (storage);
   JsonNode *node = ephy_json_array_get_element (args, 0);
   g_autoptr (JsonBuilder) builder = NULL;
 
   if (!node) {
+    g_autoptr (JsonNode) storage = json_node_init_object (json_node_alloc (), json_object_ref (storage_obj));
+
     g_task_return_pointer (task, json_to_string (storage, FALSE), g_free);
     return;
   }
@@ -222,6 +221,37 @@ storage_handler_get (EphyWebExtensionSender *sender,
 end_get:
   json_builder_end_object (builder);
   g_task_return_pointer (task, json_to_string (json_builder_get_root (builder), FALSE), g_free);
+}
+
+static void
+storage_handler_get (EphyWebExtensionSender *sender,
+                     const char             *method_name,
+                     JsonArray              *args,
+                     GTask                  *task)
+{
+  JsonNode *storage = get_storage_for_method (sender->extension, method_name);
+
+  storage_return_get_result (json_node_get_object (storage), args, task);
+}
+
+/* Managed storage is provisioned read-only by the host. */
+static void
+storage_handler_managed_get (EphyWebExtensionSender *sender,
+                             const char             *method_name,
+                             JsonArray              *args,
+                             GTask                  *task)
+{
+  storage_return_get_result (ephy_web_extension_get_managed_storage (sender->extension), args, task);
+}
+
+static void
+storage_handler_managed_read_only (EphyWebExtensionSender *sender,
+                                   const char             *method_name,
+                                   JsonArray              *args,
+                                   GTask                  *task)
+{
+  g_task_return_new_error (task, WEB_EXTENSION_ERROR, WEB_EXTENSION_ERROR_NOT_IMPLEMENTED,
+                           "storage.%s(): Managed storage is read-only", method_name);
 }
 
 /* Record the removal of @name from @storage_obj in @changes_builder and
@@ -320,6 +350,10 @@ static EphyWebExtensionApiHandler storage_handlers[] = {
   {"session.get", storage_handler_get},
   {"session.remove", storage_handler_remove},
   {"session.clear", storage_handler_clear},
+  {"managed.get", storage_handler_managed_get},
+  {"managed.set", storage_handler_managed_read_only},
+  {"managed.remove", storage_handler_managed_read_only},
+  {"managed.clear", storage_handler_managed_read_only},
 };
 
 void

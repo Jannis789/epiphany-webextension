@@ -482,6 +482,21 @@ window.browser.storage = {
         setAccessLevel: function () {
             return Promise.resolve ();
         }
+    },
+    /* Managed storage is read-only config provisioned by the host. */
+    managed: {
+        get: function (...args) {
+            return ephy_message ('storage.managed.get', args);
+        },
+        set: function (...args) {
+            return ephy_message ('storage.managed.set', args);
+        },
+        remove: function (...args) {
+            return ephy_message ('storage.managed.remove', args);
+        },
+        clear: function () {
+            return ephy_message ('storage.managed.clear');
+        }
     }
 };
 

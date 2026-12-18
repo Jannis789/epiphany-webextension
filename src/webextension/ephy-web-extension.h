@@ -188,6 +188,8 @@ JsonNode              *ephy_web_extension_get_session_storage              (Ephy
 
 void                   ephy_web_extension_clear_session_storage            (EphyWebExtension *self);
 
+JsonObject            *ephy_web_extension_get_managed_storage              (EphyWebExtension *self);
+
 JsonNode              *ephy_web_extension_get_sync_storage                (EphyWebExtension *self);
 
 void                   ephy_web_extension_save_sync_storage               (EphyWebExtension *self);
