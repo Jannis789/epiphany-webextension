@@ -1026,20 +1026,30 @@ ephy_web_extension_init (EphyWebExtension *self)
 static char *
 web_extension_manifest_get_extension_id (JsonObject *root_object)
 {
-  JsonObject *settings = ephy_json_object_get_object (root_object, "browser_specific_settings");
+  /* MV3 uses browser_specific_settings, MV2 uses the legacy applications key. */
+  static const char * const settings_keys[] = {
+    "browser_specific_settings",
+    "applications",
+  };
+  JsonObject *settings;
   JsonObject *gecko;
   const char *id;
 
-  if (!settings)
-    return NULL;
+  for (guint i = 0; i < G_N_ELEMENTS (settings_keys); i++) {
+    settings = ephy_json_object_get_object (root_object, settings_keys[i]);
+    if (!settings)
+      continue;
 
-  gecko = ephy_json_object_get_object (settings, "gecko");
-  if (!gecko)
-    return NULL;
+    gecko = ephy_json_object_get_object (settings, "gecko");
+    if (!gecko)
+      continue;
 
-  id = ephy_json_object_get_string (gecko, "id");
+    id = ephy_json_object_get_string (gecko, "id");
+    if (id)
+      return g_strdup (id);
+  }
 
-  return id ? g_strdup (id) : NULL;
+  return NULL;
 }
 
 static JsonNode *
@@ -1651,6 +1661,33 @@ const char *
 ephy_web_extension_get_guid (EphyWebExtension *self)
 {
   return self->guid;
+}
+
+const char *
+ephy_web_extension_get_extension_id (EphyWebExtension *self)
+{
+  return self->extension_id;
+}
+
+char *
+ephy_web_extension_get_redirect_url (EphyWebExtension *self,
+                                     const char       *path)
+{
+  /* Firefox-compatible redirect URL: the hash is the SHA-1 of the extension
+   * id (<id>.extensions.allizom.org). Without an id, fall back to the
+   * extension name so the URL stays stable. */
+  const char *base = self->extension_id ? self->extension_id : self->name;
+  g_autofree char *hash = NULL;
+  const char *relative_path = path ? path : "";
+
+  g_assert (base);
+
+  hash = g_compute_checksum_for_string (G_CHECKSUM_SHA1, base, -1);
+
+  while (*relative_path == '/')
+    relative_path++;
+
+  return g_strdup_printf ("https://%s.extensions.allizom.org/%s", hash, relative_path);
 }
 
 const char * const *

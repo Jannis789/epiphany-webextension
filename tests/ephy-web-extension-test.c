@@ -66,6 +66,8 @@ typedef struct {
   const char *expected_managed_app_key;
   const char *expected_managed_remote_path;
   gboolean expect_icon;
+  const char *redirect_path;
+  const char *expected_redirect_url;
   gboolean failed;
 } LoadTest;
 
@@ -105,6 +107,11 @@ load_cb (GObject      *source_object,
       g_autoptr (GdkPixbuf) icon = ephy_web_extension_get_icon (web_extension, 32);
 
       g_assert_nonnull (icon);
+    }
+    if (test->expected_redirect_url) {
+      g_autofree char *redirect_url = ephy_web_extension_get_redirect_url (web_extension, test->redirect_path);
+
+      g_assert_cmpstr (redirect_url, ==, test->expected_redirect_url);
     }
   }
 
@@ -315,6 +322,79 @@ test_ephy_managed_storage_missing (void)
 }
 
 static void
+test_ephy_identity_redirect_url (void)
+{
+  /* Firefox-compatible redirect URL derived from the pinned gecko id. */
+  test_load_extension (
+      "{"
+      "\"manifest_version\": 3,"
+      "\"name\": \"redirect-url\","
+      "\"version\": \"1.0\","
+      "\"browser_specific_settings\": { \"gecko\": { \"id\": \"kdbx-keychain@nix-dev.link\" } }"
+      "}",
+      (LoadTest) { .redirect_path = "dropbox",
+                   .expected_redirect_url = "https://4f24281bc0d1f998f9bc7aaf194f1b6713c641df.extensions.allizom.org/dropbox" });
+}
+
+static void
+test_ephy_identity_redirect_url_empty_path (void)
+{
+  test_load_extension (
+      "{"
+      "\"manifest_version\": 3,"
+      "\"name\": \"redirect-url-empty\","
+      "\"version\": \"1.0\","
+      "\"browser_specific_settings\": { \"gecko\": { \"id\": \"kdbx-keychain@nix-dev.link\" } }"
+      "}",
+      (LoadTest) { .redirect_path = NULL,
+                   .expected_redirect_url = "https://4f24281bc0d1f998f9bc7aaf194f1b6713c641df.extensions.allizom.org/" });
+}
+
+static void
+test_ephy_identity_redirect_url_leading_slash (void)
+{
+  test_load_extension (
+      "{"
+      "\"manifest_version\": 3,"
+      "\"name\": \"redirect-url-slash\","
+      "\"version\": \"1.0\","
+      "\"browser_specific_settings\": { \"gecko\": { \"id\": \"kdbx-keychain@nix-dev.link\" } }"
+      "}",
+      (LoadTest) { .redirect_path = "/dropbox",
+                   .expected_redirect_url = "https://4f24281bc0d1f998f9bc7aaf194f1b6713c641df.extensions.allizom.org/dropbox" });
+}
+
+static void
+test_ephy_identity_redirect_url_fallback (void)
+{
+  /* Without gecko id the hash is derived from the extension name so the URL
+   * stays stable across restarts. */
+  test_load_extension (
+      "{"
+      "\"manifest_version\": 3,"
+      "\"name\": \"identity-no-id\","
+      "\"version\": \"1.0\""
+      "}",
+      (LoadTest) { .redirect_path = "dropbox",
+                   .expected_redirect_url = "https://0e8eeaf3f2c9eb3af87d4fbd693b950be012091a.extensions.allizom.org/dropbox" });
+}
+
+static void
+test_ephy_identity_redirect_url_applications (void)
+{
+  /* Manifest V2 uses the legacy applications.gecko.id key. */
+  test_load_extension (
+      "{"
+      "\"manifest_version\": 2,"
+      "\"name\": \"redirect-url-mv2\","
+      "\"version\": \"1.0\","
+      "\"applications\": { \"gecko\": { \"id\": \"kdbx-keychain@nix-dev.link\" } }"
+      "}",
+      (LoadTest) { .redirect_path = "dropbox",
+                   .expected_redirect_url = "https://4f24281bc0d1f998f9bc7aaf194f1b6713c641df.extensions.allizom.org/dropbox" });
+}
+
+static void
 test_ephy_rule_matches_uri (void)
 {
   g_autoptr (GUri) uri = NULL;
@@ -366,6 +446,11 @@ main (int   argc,
   g_test_add_func ("/lib/ephy-web-extension/manifest/action-mv3", test_ephy_action_mv3);
   g_test_add_func ("/lib/ephy-web-extension/manifest/managed-storage", test_ephy_managed_storage);
   g_test_add_func ("/lib/ephy-web-extension/manifest/managed-storage-missing", test_ephy_managed_storage_missing);
+  g_test_add_func ("/lib/ephy-web-extension/identity/redirect-url", test_ephy_identity_redirect_url);
+  g_test_add_func ("/lib/ephy-web-extension/identity/redirect-url-empty-path", test_ephy_identity_redirect_url_empty_path);
+  g_test_add_func ("/lib/ephy-web-extension/identity/redirect-url-leading-slash", test_ephy_identity_redirect_url_leading_slash);
+  g_test_add_func ("/lib/ephy-web-extension/identity/redirect-url-fallback", test_ephy_identity_redirect_url_fallback);
+  g_test_add_func ("/lib/ephy-web-extension/identity/redirect-url-applications", test_ephy_identity_redirect_url_applications);
   g_test_add_func ("/lib/ephy-web-extension/rule_matches_uri", test_ephy_rule_matches_uri);
 
   ret = g_test_run ();

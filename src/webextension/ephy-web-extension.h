@@ -160,6 +160,11 @@ WebKitUserStyleSheet  *ephy_web_extension_custom_css_style                (EphyW
 
 const char            *ephy_web_extension_get_guid                        (EphyWebExtension *self);
 
+const char            *ephy_web_extension_get_extension_id                 (EphyWebExtension *self);
+
+char                  *ephy_web_extension_get_redirect_url                (EphyWebExtension *self,
+                                                                           const char       *path);
+
 GHashTable            *ephy_web_extension_get_commands                    (EphyWebExtension *self);
 
 gboolean               ephy_web_extension_has_tab_or_host_permission      (EphyWebExtension *self,
