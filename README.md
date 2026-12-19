@@ -62,6 +62,28 @@ individual, mostly one-feature-per-commit changes):
   (for example `~/.config/epiphany/managed-storage/kdbx-keychain@nix-dev.link.json`).
   Missing or invalid files yield an empty storage area. Writes fail with
   "Managed storage is read-only".
+* **Extension policies** — `<config dir>/policies.json` (usually
+  `~/.config/epiphany/policies.json`) is read at startup using the Firefox
+  Enterprise Policies shape (`ExtensionSettings`). Extensions configured with
+  `"installation_mode": "force_installed"` and an `install_url` are loaded
+  from that URL (a `file://` URL pointing at an unpacked extension directory
+  or an `.xpi`), are always active and cannot be disabled via the extensions
+  UI or uninstalled. Entries are matched by extension id
+  (`browser_specific_settings.gecko.id` or the legacy
+  `applications.gecko.id`) and fall back to the manifest `name`.
+  Example (see the NixOS module `epiphany.policies.extensionSettings`):
+
+  ```json
+  {
+    "ExtensionSettings": {
+      "uBlock0@raymondhill.net": {
+        "installation_mode": "force_installed",
+        "install_url": "file:///path/to/uBlock0.firefox"
+      }
+    }
+  }
+  ```
+
 * **Tab/navigation events** — `tabs.onCreated`, `tabs.onRemoved`,
   `tabs.onActivated`, `tabs.onUpdated` and `webNavigation.onCommitted`
   (main frame), plus various smaller content-script and manifest fixes.
