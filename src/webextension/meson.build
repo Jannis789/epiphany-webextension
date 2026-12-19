@@ -4,6 +4,7 @@ ephywebextension_src = [
   'webextension/api/commands.c',
   'webextension/api/cookies.c',
   'webextension/api/downloads.c',
+  'webextension/api/identity.c',
   'webextension/api/menus.c',
   'webextension/api/notifications.c',
   'webextension/api/pageaction.c',

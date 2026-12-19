@@ -33,6 +33,7 @@
 #include "api/commands.h"
 #include "api/cookies.h"
 #include "api/downloads.h"
+#include "api/identity.h"
 #include "api/menus.h"
 #include "api/notifications.h"
 #include "api/pageaction.h"
@@ -90,6 +91,7 @@ EphyWebExtensionApiHandler api_handlers[] = {
   {"commands", ephy_web_extension_api_commands_handler},
   {"cookies", ephy_web_extension_api_cookies_handler},
   {"downloads", ephy_web_extension_api_downloads_handler},
+  {"identity", ephy_web_extension_api_identity_handler},
   {"menus", ephy_web_extension_api_menus_handler},
   {"notifications", ephy_web_extension_api_notifications_handler},
   {"pageAction", ephy_web_extension_api_pageaction_handler},

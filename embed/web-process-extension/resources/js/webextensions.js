@@ -116,6 +116,13 @@ window.browser.notifications = {
     onShown: new EphyEventListener (),
 };
 
+// https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/identity
+// browser.identity.getRedirectURL is defined synchronously in
+// ephy-webextension-common.c (it needs SHA-1 of the extension id).
+window.browser.identity.launchWebAuthFlow = function (...args) {
+    return ephy_message ('identity.launchWebAuthFlow', args);
+};
+
 // browser.extension is defined in ephy-webextension-common.c
 window.browser.extension.getViews = function (fetchProperties) {
     const window_objects = window.browser.extension._ephy_get_view_objects();
