@@ -49,9 +49,10 @@ individual, mostly one-feature-per-commit changes):
 * **Blocking `webRequest.onBeforeRequest`** — interception and blocking
   verdicts via a Unix socket, which is what uBlock Origin needs to block
   requests.
-* **`runtime.connect()` and Port messaging** — including `runtime.Port`,
-  background/extension-view routing, and lifecycle events
-  (`runtime.onStartup`, `runtime.onInstalled`).
+* **`runtime.connect()` and Port messaging** — including `runtime.Port` and
+  background/extension-view routing. `runtime.onStartup` and
+  `runtime.onInstalled` exist as listener objects so extensions can register
+  handlers, but they are never dispatched (see the gaps below).
 * **Manifest V3 `action`** — the fork accepts the MV3 `action` manifest key
   (previously only MV2 `browser_action` was parsed) and exposes
   `browser.action` / `chrome.action` as an alias of `browserAction`.
@@ -221,6 +222,78 @@ and are explicitly marked where they are stale.
   Epiphany's single cookie store, non-persistent download IDs, menus not shown
   in extension views and limited i18n support (see upstream
   `src/webextension/README.md`).
+
+### API coverage against `@mdn/browser-compat-data`
+
+There is no formal W3C specification for WebExtensions, so the only
+machine-readable inventory of the API surface is
+[`@mdn/browser-compat-data`](https://www.npmjs.com/package/@mdn/browser-compat-data)
+(key `webextensions.api`). It is a compatibility dataset for Chrome and
+Firefox and knows nothing about Epiphany, so it is used only as the
+denominator. Every status below is derived from this repository's source code
+by [`tools/webextensions-coverage.py`](tools/webextensions-coverage.py), which
+cross-checks its annotations against the C handler tables, event emit sites
+and JavaScript API definitions in the tree:
+
+```sh
+# data.json from @mdn/browser-compat-data 8.1.14
+# (npm pack or https://registry.npmjs.org/@mdn/browser-compat-data/-/browser-compat-data-8.1.14.tgz)
+python3 tools/webextensions-coverage.py /path/to/package/data.json
+```
+
+Each namespace contributes its callable, listenable and observable members
+(functions, events, properties, descending into `storage.{local,sync,session,managed}`,
+`devtools.*` and `privacy.*`). Type definitions, enum constants and function
+parameters are not counted. Manifest V2 and Manifest V3 spellings that BCD
+lists separately (`browserAction`/`action`, `userScripts_legacy`/`userScripts`)
+are counted separately, like BCD does.
+
+**Result: 109 of 508 members are implemented (21.5 %), 51 are stubs
+(10.0 %) and 348 are missing (68.5 %). 17 of 53 namespaces (32.1 %) have at
+least one implemented member.** If the MV2/MV3 alias pairs are folded into
+one spelling each, the result is 106 of 488 (21.7 %). "Implemented" means a
+real C handler or real JavaScript implementation; "stub" means declared in
+JavaScript but failing with `Not Implemented`, backed by an explicit no-op
+handler, or an event that is registered but never dispatched.
+
+| Namespace | Members | Implemented | Stub | Missing |
+| --- | ---: | ---: | ---: | ---: |
+| `action` (alias of `browserAction`) | 18 | 3 | 3 | 12 |
+| `alarms` | 6 | 6 | 0 | 0 |
+| `browserAction` | 18 | 3 | 3 | 12 |
+| `commands` | 6 | 4 | 0 | 2 |
+| `cookies` | 7 | 5 | 1 | 1 |
+| `downloads` | 16 | 11 | 3 | 2 |
+| `extension` | 12 | 4 | 0 | 8 |
+| `i18n` | 6 | 2 | 0 | 4 |
+| `menus` | 10 | 4 | 1 | 5 |
+| `notifications` | 8 | 6 | 2 | 0 |
+| `pageAction` | 10 | 6 | 0 | 4 |
+| `permissions` | 6 | 0 | 6 | 0 |
+| `runtime` | 34 | 11 | 7 | 16 |
+| `storage` | 30 | 17 | 1 | 12 |
+| `tabs` | 51 | 16 | 7 | 28 |
+| `webNavigation` | 11 | 1 | 7 | 3 |
+| `webRequest` | 12 | 2 | 8 | 2 |
+| `windows` | 11 | 8 | 2 | 1 |
+| 35 further namespaces | 236 | 0 | 0 | 236 |
+| **Total** | **508** | **109** | **51** | **348** |
+
+Caveats:
+
+* 236 of the 348 missing members belong to the 35 namespaces with no coverage
+  at all (`bookmarks`, `history`, `contextualIdentities`, `declarativeNetRequest`,
+  `browserSettings`, `devtools`, `proxy`, `sidebarAction`, `tabGroups`,
+  `sessions`, `identity`, `scripting`, …). Several of these are Firefox- or
+  Chrome-specific and out of scope for this fork.
+* The percentage measures the breadth of the API surface, not the quality of
+  the implemented parts: some implemented handlers (e.g. `cookies`) only
+  cover a single cookie store, and most implemented events carry fewer
+  details than in Firefox.
+* BCD is a documentation-compatibility dataset maintained by MDN contributors,
+  not a normative standard; its member list includes experimental and
+  browser-specific APIs. The numerator and every status decision come from
+  this fork's source, not from BCD.
 
 ## Building from source
 
