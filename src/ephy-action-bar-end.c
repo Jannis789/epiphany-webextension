@@ -142,6 +142,15 @@ remove_popup_webview (EphyActionBarEnd *action_bar_end)
 }
 
 static void
+popup_view_mapped_cb (GtkWidget        *widget,
+                      EphyActionBarEnd *action_bar_end)
+{
+  if (action_bar_end->browser_action_popup_web_view == widget &&
+      gtk_widget_get_visible (action_bar_end->browser_actions_popover))
+    gtk_widget_grab_focus (widget);
+}
+
+static void
 show_browser_action_popup (EphyActionBarEnd  *action_bar_end,
                            EphyBrowserAction *action)
 {
@@ -151,6 +160,7 @@ show_browser_action_popup (EphyActionBarEnd  *action_bar_end,
 
   remove_popup_webview (action_bar_end);
   popup_view = ephy_web_extension_manager_create_browser_popup (manager, web_extension);
+  g_signal_connect (popup_view, "map", G_CALLBACK (popup_view_mapped_cb), action_bar_end);
 
   gtk_box_append (GTK_BOX (action_bar_end->browser_actions_popup_view_box), popup_view);
   action_bar_end->browser_action_popup_web_view = popup_view;
@@ -160,6 +170,10 @@ show_browser_action_popup (EphyActionBarEnd  *action_bar_end,
 
   gtk_stack_set_visible_child (GTK_STACK (action_bar_end->browser_actions_stack),
                                action_bar_end->browser_actions_popup_view_box);
+
+  if (gtk_widget_get_mapped (popup_view) &&
+      gtk_widget_get_visible (action_bar_end->browser_actions_popover))
+    gtk_widget_grab_focus (popup_view);
 }
 
 static void
@@ -169,6 +183,7 @@ browser_actions_popup_view_back_clicked_cb (GtkButton        *button,
   gtk_stack_set_visible_child (GTK_STACK (action_bar_end->browser_actions_stack),
                                action_bar_end->browser_actions_scrolled_window);
   remove_popup_webview (action_bar_end);
+  gtk_widget_child_focus (action_bar_end->browser_actions_popover, GTK_DIR_TAB_FORWARD);
 }
 
 static void
@@ -207,19 +222,101 @@ browser_actions_row_activated_cb (GtkListBox           *listbox,
 }
 
 static void
+browser_actions_outside_click_cb (GtkGestureClick  *gesture,
+                                  int               n_press,
+                                  double            x,
+                                  double            y,
+                                  EphyActionBarEnd *action_bar_end)
+{
+  GtkWidget *root;
+  GtkWidget *picked;
+  GdkEvent *event;
+  GdkSurface *popover_surface;
+
+  if (!gtk_widget_get_visible (action_bar_end->browser_actions_popover))
+    return;
+
+  /* Clicks inside the popup itself are delivered on the popover's own
+   * surface; never treat them as outside clicks. */
+  event = gtk_event_controller_get_current_event (GTK_EVENT_CONTROLLER (gesture));
+  popover_surface = gtk_native_get_surface (GTK_NATIVE (action_bar_end->browser_actions_popover));
+  if (event && gdk_event_get_surface (event) == popover_surface)
+    return;
+
+  root = GTK_WIDGET (gtk_widget_get_root (GTK_WIDGET (action_bar_end)));
+  if (!root)
+    return;
+
+  /* Let the menu button toggle the popover itself. */
+  picked = gtk_widget_pick (root, x, y, GTK_PICK_DEFAULT);
+  if (picked && (picked == action_bar_end->browser_actions_button ||
+                 gtk_widget_is_ancestor (picked, action_bar_end->browser_actions_button)))
+    return;
+
+  gtk_menu_button_popdown (GTK_MENU_BUTTON (action_bar_end->browser_actions_button));
+}
+
+static void
+ensure_outside_click_gesture (EphyActionBarEnd *action_bar_end)
+{
+  GtkWidget *root;
+  GtkGesture *gesture;
+
+  root = GTK_WIDGET (gtk_widget_get_root (GTK_WIDGET (action_bar_end)));
+  if (!root || g_object_get_data (G_OBJECT (root), "ephy-browser-actions-outside-click"))
+    return;
+
+  gesture = gtk_gesture_click_new ();
+  gtk_gesture_single_set_button (GTK_GESTURE_SINGLE (gesture), 0);
+  gtk_event_controller_set_propagation_phase (GTK_EVENT_CONTROLLER (gesture), GTK_PHASE_CAPTURE);
+  g_signal_connect_object (gesture, "pressed",
+                           G_CALLBACK (browser_actions_outside_click_cb),
+                           action_bar_end, 0);
+  gtk_widget_add_controller (root, GTK_EVENT_CONTROLLER (gesture));
+  g_object_set_data (G_OBJECT (root), "ephy-browser-actions-outside-click", GINT_TO_POINTER (1));
+}
+
+static gboolean
+browser_actions_popover_key_pressed_cb (GtkEventControllerKey *controller,
+                                        guint                  keyval,
+                                        guint                  keycode,
+                                        GdkModifierType        state,
+                                        EphyActionBarEnd      *action_bar_end)
+{
+  if (keyval == GDK_KEY_Escape &&
+      gtk_widget_get_visible (action_bar_end->browser_actions_popover)) {
+    gtk_menu_button_popdown (GTK_MENU_BUTTON (action_bar_end->browser_actions_button));
+    return TRUE;
+  }
+
+  return FALSE;
+}
+
+static void
 browser_action_popover_visible_changed_cb (GtkWidget        *popover,
                                            GParamSpec       *pspec,
                                            EphyActionBarEnd *action_bar_end)
 {
-  if (!gtk_widget_get_visible (popover)) {
+  if (gtk_widget_get_visible (popover)) {
+    ensure_outside_click_gesture (action_bar_end);
+
+    /* The popover is non-modal (see init), so focus its content manually. */
+    if (action_bar_end->browser_action_popup_web_view &&
+        gtk_stack_get_visible_child (GTK_STACK (action_bar_end->browser_actions_stack)) == action_bar_end->browser_actions_popup_view_box) {
+      if (gtk_widget_get_mapped (action_bar_end->browser_action_popup_web_view))
+        gtk_widget_grab_focus (action_bar_end->browser_action_popup_web_view);
+    } else {
+      gtk_widget_child_focus (popover, GTK_DIR_TAB_FORWARD);
+    }
+  } else {
     GtkStack *stack = GTK_STACK (action_bar_end->browser_actions_stack);
 
-    /* Reset to default state. Keep the popup webview alive for now: opening a
-     * file chooser from the popup takes focus away, which dismisses the
-     * popover. If the webview were destroyed here, the pending
-     * WebKitFileChooserRequest would be cancelled and the page would never
-     * receive the selected file. It is destroyed on the next show, on the
-     * back button, or when the extension list changes. */
+    /* Reset to default state. Keep the popup webview alive for now: if the
+     * popover is hidden while a file chooser is still pending (e.g. the
+     * compositor dismissed the popup surface), destroying the webview would
+     * cancel the WebKitFileChooserRequest and the page would never receive
+     * the selected file. It is destroyed on the next show, on the back
+     * button, or when the extension list changes. */
     gtk_stack_set_visible_child (stack, action_bar_end->browser_actions_scrolled_window);
   }
 }
@@ -308,6 +405,7 @@ ephy_action_bar_end_init (EphyActionBarEnd *action_bar_end)
   EphyDownloadsManager *downloads_manager;
   EphyWebExtensionManager *extension_manager;
   EphyEmbedShell *embed_shell;
+  GtkEventController *key_controller;
 
   gtk_widget_init_template (GTK_WIDGET (action_bar_end));
 
@@ -359,6 +457,18 @@ ephy_action_bar_end_init (EphyActionBarEnd *action_bar_end)
                            object, G_CONNECT_DEFAULT);
 
   set_browser_actions (action_bar_end, ephy_web_extension_manager_get_browser_actions (extension_manager));
+
+  /* Extension popups must survive a file chooser stealing focus: a modal
+   * (autohide) popover would be dismissed as soon as the chooser window gets
+   * activated, so the user could not see the popup while picking a file.
+   * Dismiss on outside clicks and Escape manually instead. */
+  gtk_popover_set_autohide (GTK_POPOVER (action_bar_end->browser_actions_popover), FALSE);
+  key_controller = gtk_event_controller_key_new ();
+  gtk_event_controller_set_propagation_phase (key_controller, GTK_PHASE_CAPTURE);
+  g_signal_connect_object (key_controller, "key-pressed",
+                           G_CALLBACK (browser_actions_popover_key_pressed_cb),
+                           action_bar_end, 0);
+  gtk_widget_add_controller (action_bar_end->browser_actions_popover, key_controller);
 
   g_signal_connect (action_bar_end->browser_actions_popover, "notify::visible",
                     G_CALLBACK (browser_action_popover_visible_changed_cb),
