@@ -54,6 +54,7 @@
 #include "ephy-settings.h"
 #include "ephy-shell.h"
 #include "ephy-string.h"
+#include "ephy-web-extension-policy.h"
 #include "ephy-web-extension.h"
 #include "ephy-web-view.h"
 
@@ -67,6 +68,7 @@ struct _EphyWebExtensionManager {
 
   GCancellable *cancellable;
   GPtrArray *web_extensions;
+  GHashTable *policies;
   GHashTable *page_action_map;
 
   GHashTable *browser_action_map;
@@ -190,6 +192,34 @@ ephy_web_extension_manager_get_extension_by_guid (EphyWebExtensionManager *self,
   return NULL;
 }
 
+static gboolean
+ephy_web_extension_manager_is_force_installed (EphyWebExtensionManager *self,
+                                               EphyWebExtension        *web_extension)
+{
+  return ephy_web_extension_policy_is_force_installed (self->policies,
+                                                       ephy_web_extension_get_extension_id (web_extension),
+                                                       ephy_web_extension_get_name (web_extension));
+}
+
+static gboolean
+ephy_web_extension_manager_has_extension (EphyWebExtensionManager *self,
+                                          EphyWebExtension        *web_extension)
+{
+  const char *extension_id = ephy_web_extension_get_extension_id (web_extension);
+  const char *name = ephy_web_extension_get_name (web_extension);
+
+  for (guint i = 0; i < self->web_extensions->len; i++) {
+    EphyWebExtension *existing = g_ptr_array_index (self->web_extensions, i);
+
+    if (extension_id && g_strcmp0 (extension_id, ephy_web_extension_get_extension_id (existing)) == 0)
+      return TRUE;
+    if (name && g_strcmp0 (name, ephy_web_extension_get_name (existing)) == 0)
+      return TRUE;
+  }
+
+  return FALSE;
+}
+
 static void
 on_web_extension_loaded (GObject      *source_object,
                          GAsyncResult *result,
@@ -221,6 +251,9 @@ on_web_extension_loaded (GObject      *source_object,
     }
     return;
   }
+
+  if (ephy_web_extension_manager_has_extension (self, web_extension))
+    return;
 
   ephy_web_extension_manager_add_to_list (self, web_extension);
 
@@ -273,6 +306,43 @@ ephy_web_extension_manager_scan_directory_async (EphyWebExtensionManager *self,
                                    self->cancellable,
                                    (GAsyncReadyCallback)scan_directory_ready_cb,
                                    self);
+}
+
+static void
+policy_extension_ready_cb (GFile        *file,
+                           GAsyncResult *result,
+                           gpointer      user_data)
+{
+  EphyWebExtensionManager *self = user_data;
+  g_autoptr (GError) error = NULL;
+  g_autoptr (GFileInfo) info = g_file_query_info_finish (file, result, &error);
+
+  if (!info) {
+    if (!g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+      g_warning ("Failed to query policy extension %s: %s", g_file_peek_path (file), error->message);
+    return;
+  }
+
+  ephy_web_extension_load_async (g_object_ref (file), info, self->cancellable, on_web_extension_loaded, self);
+}
+
+static void
+ephy_web_extension_manager_load_policy_extensions (EphyWebExtensionManager *self)
+{
+  g_autoptr (GPtrArray) urls = ephy_web_extension_policy_get_forced_install_urls (self->policies);
+
+  for (guint i = 0; i < urls->len; i++) {
+    const char *url = g_ptr_array_index (urls, i);
+    g_autoptr (GFile) file = g_file_new_for_uri (url);
+
+    g_file_query_info_async (file,
+                             G_FILE_ATTRIBUTE_STANDARD_TYPE,
+                             G_FILE_QUERY_INFO_NONE,
+                             G_PRIORITY_DEFAULT,
+                             self->cancellable,
+                             (GAsyncReadyCallback)policy_extension_ready_cb,
+                             self);
+  }
 }
 
 static void
@@ -365,9 +435,12 @@ ephy_web_extension_manager_constructed (GObject *object)
   self->pending_messages = g_hash_table_new_full (g_direct_hash, g_direct_equal, NULL, (GDestroyNotify)g_hash_table_destroy);
   self->web_extensions = g_ptr_array_new_full (0, g_object_unref);
   self->user_agent_overrides = create_user_agent_overrides ();
+  self->policies = ephy_web_extension_policy_load_default ();
 
-  if (g_settings_get_boolean (EPHY_SETTINGS_WEB, EPHY_PREFS_WEB_ENABLE_WEBEXTENSIONS))
+  if (g_settings_get_boolean (EPHY_SETTINGS_WEB, EPHY_PREFS_WEB_ENABLE_WEBEXTENSIONS)) {
     ephy_web_extension_manager_scan_directory_async (self, dir);
+    ephy_web_extension_manager_load_policy_extensions (self);
+  }
 }
 
 static void
@@ -386,6 +459,7 @@ ephy_web_extension_manager_dispose (GObject *object)
   g_clear_pointer (&self->page_action_map, g_hash_table_destroy);
   g_clear_pointer (&self->pending_messages, g_hash_table_destroy);
   g_clear_pointer (&self->web_extensions, g_ptr_array_unref);
+  g_clear_pointer (&self->policies, g_hash_table_destroy);
   g_clear_pointer (&self->user_agent_overrides, g_hash_table_destroy);
 
   G_OBJECT_CLASS (ephy_web_extension_manager_parent_class)->dispose (object);
@@ -770,6 +844,9 @@ void
 ephy_web_extension_manager_uninstall (EphyWebExtensionManager *self,
                                       EphyWebExtension        *web_extension)
 {
+  if (ephy_web_extension_manager_is_force_installed (self, web_extension))
+    return;
+
   if (ephy_web_extension_manager_is_active (self, web_extension))
     ephy_web_extension_manager_set_active (self, web_extension, FALSE);
 
@@ -1625,7 +1702,12 @@ gboolean
 ephy_web_extension_manager_is_active (EphyWebExtensionManager *self,
                                       EphyWebExtension        *web_extension)
 {
-  g_auto (GStrv) web_extensions_active = g_settings_get_strv (EPHY_SETTINGS_WEB, EPHY_PREFS_WEB_WEBEXTENSIONS_ACTIVE);
+  g_auto (GStrv) web_extensions_active = NULL;
+
+  if (ephy_web_extension_manager_is_force_installed (self, web_extension))
+    return TRUE;
+
+  web_extensions_active = g_settings_get_strv (EPHY_SETTINGS_WEB, EPHY_PREFS_WEB_WEBEXTENSIONS_ACTIVE);
 
   return g_strv_contains ((const char * const *)web_extensions_active, ephy_web_extension_get_name (web_extension));
 }
@@ -1928,6 +2010,10 @@ ephy_web_extension_manager_set_active (EphyWebExtensionManager *self,
   const char *name = ephy_web_extension_get_name (web_extension);
   gboolean found;
   guint idx;
+
+  /* Extensions enforced by policies.json ("force_installed") cannot be disabled. */
+  if (!active && ephy_web_extension_manager_is_force_installed (self, web_extension))
+    return;
 
   /* Update settings */
   found = g_ptr_array_find_with_equal_func (array, name, extension_equal, &idx);

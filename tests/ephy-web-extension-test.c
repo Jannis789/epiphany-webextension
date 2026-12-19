@@ -25,6 +25,7 @@
 #include <gdk-pixbuf/gdk-pixbuf.h>
 
 #include "ephy-file-helpers.h"
+#include "ephy-web-extension-policy.h"
 #include "ephy-web-extension.h"
 
 static const struct {
@@ -424,6 +425,102 @@ test_ephy_rule_matches_uri (void)
   g_assert_false (ephy_web_extension_rule_matches_uri ("https://*.youtube.com/*", lookalike_domain));
 }
 
+static void
+test_ephy_policy_force_installed (void)
+{
+  g_autofree char *dir = g_dir_make_tmp ("ephy-policy-test-XXXXXX", NULL);
+  g_autofree char *path = g_build_filename (dir, "policies.json", NULL);
+  g_autoptr (GHashTable) policies = NULL;
+  g_autoptr (GPtrArray) urls = NULL;
+  EphyWebExtensionPolicySetting *setting;
+
+  g_assert_nonnull (dir);
+  g_assert_true (g_file_set_contents (path,
+                                      "{"
+                                      "\"ExtensionSettings\": {"
+                                      "  \"kdbx-keychain@nix-dev.link\": {"
+                                      "    \"installation_mode\": \"force_installed\","
+                                      "    \"install_url\": \"file:///tmp/kdbx.xpi\""
+                                      "  },"
+                                      "  \"uBlock Origin\": {"
+                                      "    \"installation_mode\": \"force_installed\","
+                                      "    \"install_url\": \"file:///tmp/ubo.xpi\""
+                                      "  },"
+                                      "  \"blocked@example.com\": {"
+                                      "    \"installation_mode\": \"blocked\""
+                                      "  }"
+                                      "}"
+                                      "}",
+                                      -1, NULL));
+
+  policies = ephy_web_extension_policy_load (path);
+  g_assert_nonnull (policies);
+
+  /* Matched by extension id ... */
+  g_assert_true (ephy_web_extension_policy_is_force_installed (policies,
+                                                               "kdbx-keychain@nix-dev.link",
+                                                               "KDBX Keychain"));
+  setting = ephy_web_extension_policy_lookup (policies, "kdbx-keychain@nix-dev.link", NULL);
+  g_assert_nonnull (setting);
+  g_assert_cmpstr (setting->install_url, ==, "file:///tmp/kdbx.xpi");
+
+  /* ... or by manifest name when the id has no entry (uBlock Origin). */
+  g_assert_true (ephy_web_extension_policy_is_force_installed (policies,
+                                                               "uBlock0@raymondhill.net",
+                                                               "uBlock Origin"));
+  setting = ephy_web_extension_policy_lookup (policies, NULL, "uBlock Origin");
+  g_assert_nonnull (setting);
+  g_assert_cmpstr (setting->install_url, ==, "file:///tmp/ubo.xpi");
+
+  /* Unknown and non-forced extensions are not force installed. */
+  g_assert_false (ephy_web_extension_policy_is_force_installed (policies, "other@example.com", "Other"));
+  g_assert_false (ephy_web_extension_policy_is_force_installed (policies, "blocked@example.com", "Blocked"));
+
+  urls = ephy_web_extension_policy_get_forced_install_urls (policies);
+  g_assert_cmpuint (urls->len, ==, 2);
+  g_assert_true (g_ptr_array_find_with_equal_func (urls, "file:///tmp/kdbx.xpi", (GEqualFunc)g_str_equal, NULL));
+  g_assert_true (g_ptr_array_find_with_equal_func (urls, "file:///tmp/ubo.xpi", (GEqualFunc)g_str_equal, NULL));
+  g_assert_false (g_ptr_array_find_with_equal_func (urls, "file:///tmp/blocked.xpi", (GEqualFunc)g_str_equal, NULL));
+
+  g_assert_cmpint (g_remove (path), ==, 0);
+  g_assert_cmpint (g_rmdir (dir), ==, 0);
+}
+
+static void
+test_ephy_policy_missing_file (void)
+{
+  g_autoptr (GHashTable) policies = NULL;
+  g_autoptr (GPtrArray) urls = NULL;
+
+  policies = ephy_web_extension_policy_load ("/nonexistent/ephy-policy-test/policies.json");
+  g_assert_null (policies);
+  g_assert_false (ephy_web_extension_policy_is_force_installed (NULL, "any@example.com", "Any"));
+  g_assert_null (ephy_web_extension_policy_lookup (NULL, "any@example.com", "Any"));
+
+  urls = ephy_web_extension_policy_get_forced_install_urls (NULL);
+  g_assert_nonnull (urls);
+  g_assert_cmpuint (urls->len, ==, 0);
+}
+
+static void
+test_ephy_policy_invalid_json (void)
+{
+  g_autofree char *dir = g_dir_make_tmp ("ephy-policy-test-XXXXXX", NULL);
+  g_autofree char *path = g_build_filename (dir, "policies.json", NULL);
+  g_autoptr (GHashTable) policies = NULL;
+
+  g_assert_nonnull (dir);
+  g_assert_true (g_file_set_contents (path, "{ not json", -1, NULL));
+
+  g_test_expect_message ("epiphany", G_LOG_LEVEL_WARNING, "*Failed to parse extension policies*");
+  policies = ephy_web_extension_policy_load (path);
+  g_assert_null (policies);
+  g_test_assert_expected_messages ();
+
+  g_assert_cmpint (g_remove (path), ==, 0);
+  g_assert_cmpint (g_rmdir (dir), ==, 0);
+}
+
 int
 main (int   argc,
       char *argv[])
@@ -452,6 +549,9 @@ main (int   argc,
   g_test_add_func ("/lib/ephy-web-extension/identity/redirect-url-fallback", test_ephy_identity_redirect_url_fallback);
   g_test_add_func ("/lib/ephy-web-extension/identity/redirect-url-applications", test_ephy_identity_redirect_url_applications);
   g_test_add_func ("/lib/ephy-web-extension/rule_matches_uri", test_ephy_rule_matches_uri);
+  g_test_add_func ("/lib/ephy-web-extension/policy/force-installed", test_ephy_policy_force_installed);
+  g_test_add_func ("/lib/ephy-web-extension/policy/missing-file", test_ephy_policy_missing_file);
+  g_test_add_func ("/lib/ephy-web-extension/policy/invalid-json", test_ephy_policy_invalid_json);
 
   ret = g_test_run ();
 
