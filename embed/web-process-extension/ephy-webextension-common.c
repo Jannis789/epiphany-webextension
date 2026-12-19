@@ -22,6 +22,8 @@
 
 #include <locale.h>
 
+#include "ephy-webextension-utils.h"
+
 typedef struct {
   WebKitWebPage *page;
   WebKitFrame *frame;
@@ -190,6 +192,15 @@ js_getmanifest (gpointer user_data)
   return g_object_ref (manifest_object);
 }
 
+/* Synchronous, Firefox-compatible redirect URL:
+ * https://<sha1(id)>.extensions.allizom.org/<path> */
+static char *
+js_getredirecturl (const char *path,
+                   gpointer    user_data)
+{
+  return ephy_webextension_get_redirect_url (user_data, path);
+}
+
 static void
 js_exception_handler (JSCContext   *context,
                       JSCException *exception)
@@ -218,8 +229,10 @@ ephy_webextension_install_common_apis (WebKitWebPage *page,
   g_autoptr (JSCValue) js_browser = NULL;
   g_autoptr (JSCValue) js_i18n = NULL;
   g_autoptr (JSCValue) js_extension = NULL;
+  g_autoptr (JSCValue) js_identity = NULL;
   g_autoptr (JSCValue) js_function = NULL;
   g_autoptr (JSCValue) manifest_object = NULL;
+  g_autofree char *identity_base = NULL;
   EphySendMessageData *send_message_data;
 
   jsc_context_push_exception_handler (js_context, (JSCExceptionHandler)js_exception_handler, NULL, NULL);
@@ -272,6 +285,21 @@ ephy_webextension_install_common_apis (WebKitWebPage *page,
                                         JSC_TYPE_VALUE,
                                         0);
   jsc_value_object_set_property (js_extension, "getManifest", js_function);
+  g_clear_object (&js_function);
+
+  /* identity (getRedirectURL has to be synchronous) */
+  identity_base = ephy_webextension_manifest_get_identity_base (manifest, guid);
+  js_identity = jsc_value_new_object (js_context, NULL, NULL);
+  jsc_value_object_set_property (js_browser, "identity", js_identity);
+
+  js_function = jsc_value_new_function (js_context,
+                                        "getRedirectURL",
+                                        G_CALLBACK (js_getredirecturl),
+                                        g_steal_pointer (&identity_base), g_free,
+                                        G_TYPE_STRING,
+                                        1,
+                                        G_TYPE_STRING);
+  jsc_value_object_set_property (js_identity, "getRedirectURL", js_function);
   g_clear_object (&js_function);
 
   /* global functions */
