@@ -203,9 +203,9 @@ ephy_web_extension_manager_is_force_installed (EphyWebExtensionManager *self,
                                                        ephy_web_extension_get_name (web_extension));
 }
 
-static gboolean
-ephy_web_extension_manager_has_extension (EphyWebExtensionManager *self,
-                                          EphyWebExtension        *web_extension)
+static EphyWebExtension *
+ephy_web_extension_manager_find_duplicate (EphyWebExtensionManager *self,
+                                           EphyWebExtension        *web_extension)
 {
   const char *extension_id = ephy_web_extension_get_extension_id (web_extension);
   const char *name = ephy_web_extension_get_name (web_extension);
@@ -214,12 +214,68 @@ ephy_web_extension_manager_has_extension (EphyWebExtensionManager *self,
     EphyWebExtension *existing = g_ptr_array_index (self->web_extensions, i);
 
     if (extension_id && g_strcmp0 (extension_id, ephy_web_extension_get_extension_id (existing)) == 0)
-      return TRUE;
+      return existing;
     if (name && g_strcmp0 (name, ephy_web_extension_get_name (existing)) == 0)
-      return TRUE;
+      return existing;
   }
 
-  return FALSE;
+  return NULL;
+}
+
+/* Compare dotted version strings numerically, e.g. "0.1.11" > "0.1.10". */
+static int
+compare_versions (const char *a,
+                  const char *b)
+{
+  if (!a)
+    return b ? -1 : 0;
+  if (!b)
+    return 1;
+
+  while (*a || *b) {
+    gint64 num_a = 0;
+    gint64 num_b = 0;
+
+    if (g_ascii_isdigit (*a)) {
+      char *end = NULL;
+      num_a = g_ascii_strtoll (a, &end, 10);
+      a = end;
+    }
+    if (g_ascii_isdigit (*b)) {
+      char *end = NULL;
+      num_b = g_ascii_strtoll (b, &end, 10);
+      b = end;
+    }
+
+    if (num_a != num_b)
+      return num_a < num_b ? -1 : 1;
+
+    while (*a && !g_ascii_isdigit (*a))
+      a++;
+    while (*b && !g_ascii_isdigit (*b))
+      b++;
+  }
+
+  return 0;
+}
+
+/* A stale copy in the profile's extensions directory may shadow a
+ * force-installed policy extension (e.g. an updated version shipped via
+ * policies.json). When two copies of the same extension are loaded, keep
+ * the force-installed one; otherwise keep the newer version. */
+static gboolean
+ephy_web_extension_manager_should_replace (EphyWebExtensionManager *self,
+                                           EphyWebExtension        *existing,
+                                           EphyWebExtension        *candidate)
+{
+  gboolean existing_force_installed = ephy_web_extension_manager_is_force_installed (self, existing);
+  gboolean candidate_force_installed = ephy_web_extension_manager_is_force_installed (self, candidate);
+
+  if (existing_force_installed != candidate_force_installed)
+    return candidate_force_installed;
+
+  return compare_versions (ephy_web_extension_get_version (candidate),
+                           ephy_web_extension_get_version (existing)) > 0;
 }
 
 static void
@@ -233,6 +289,7 @@ on_web_extension_loaded (GObject      *source_object,
   g_autoptr (GError) error = NULL;
   g_autoptr (EphyWebExtension) web_extension = NULL;
   EphyWebExtensionManager *self = EPHY_WEB_EXTENSION_MANAGER (user_data);
+  EphyWebExtension *duplicate = NULL;
 
   web_extension = ephy_web_extension_load_finished (source_object, result, &error);
 
@@ -254,8 +311,15 @@ on_web_extension_loaded (GObject      *source_object,
     return;
   }
 
-  if (ephy_web_extension_manager_has_extension (self, web_extension))
-    return;
+  duplicate = ephy_web_extension_manager_find_duplicate (self, web_extension);
+  if (duplicate) {
+    if (!ephy_web_extension_manager_should_replace (self, duplicate, web_extension))
+      return;
+
+    /* Replace the shadowed copy (e.g. stale user-installed version) with
+     * the force-installed / newer one. */
+    ephy_web_extension_manager_remove_from_list (self, duplicate);
+  }
 
   ephy_web_extension_manager_add_to_list (self, web_extension);
 
