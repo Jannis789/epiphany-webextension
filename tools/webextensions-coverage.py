@@ -46,6 +46,7 @@ API_FILE_TO_NAMESPACE = {
     "commands.c": "commands",
     "cookies.c": "cookies",
     "downloads.c": "downloads",
+    "identity.c": "identity",
     "menus.c": "menus",
     "notifications.c": "notifications",
     "pageaction.c": "pageAction",
@@ -69,6 +70,7 @@ REAL_HANDLERS = {
     "cookies": ["get", "getAll", "getAllCookieStores", "remove", "set"],
     "downloads": ["download", "removeFile", "cancel", "open", "show",
                   "showDefaultFolder", "search", "erase"],
+    "identity": ["launchWebAuthFlow"],
     "menus": ["create", "remove", "removeAll"],
     "notifications": ["create", "clear", "getAll", "update"],
     "pageAction": ["setIcon", "setTitle", "getTitle", "show", "hide"],
@@ -96,6 +98,7 @@ NOOP_HANDLERS = {
 # handler table in api/*.c (verified by identifier in JS_FILES).
 REAL_JS_APIS = {
     "extension": ["getURL", "getViews", "getBackgroundPage", "lastError"],
+    "identity": ["getRedirectURL"],
     "i18n": ["getMessage", "getUILanguage"],
     "runtime": ["getURL", "getManifest", "getBackgroundPage", "lastError",
                 "onMessage", "onConnect"],
