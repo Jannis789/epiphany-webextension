@@ -33,7 +33,36 @@ typedef struct {
   char *redirect_prefix;
   gboolean interactive;
   gboolean finished;
+  gint ref_count;
 } IdentityAuthFlow;
+
+static IdentityAuthFlow *
+identity_auth_flow_ref (IdentityAuthFlow *flow)
+{
+  g_atomic_int_inc (&flow->ref_count);
+  return flow;
+}
+
+static void
+identity_auth_flow_unref (IdentityAuthFlow *flow)
+{
+  if (!g_atomic_int_dec_and_test (&flow->ref_count))
+    return;
+
+  g_clear_object (&flow->task);
+  g_slist_free (flow->popup_windows);
+  g_free (flow->redirect_prefix);
+  g_free (flow);
+}
+
+static void
+identity_auth_flow_attach (IdentityAuthFlow *flow,
+                           GObject          *object)
+{
+  g_object_set_data_full (object, "ephy-identity-auth-flow",
+                          identity_auth_flow_ref (flow),
+                          (GDestroyNotify)identity_auth_flow_unref);
+}
 
 static void
 identity_auth_flow_complete (IdentityAuthFlow *flow,
@@ -59,7 +88,10 @@ identity_auth_flow_complete (IdentityAuthFlow *flow,
 
   while (flow->popup_windows) {
     GtkWindow *popup = flow->popup_windows->data;
+    GtkWidget *child = gtk_window_get_child (popup);
     flow->popup_windows = g_slist_remove (flow->popup_windows, popup);
+    if (child)
+      g_object_set_data (G_OBJECT (child), "ephy-auth-popup-closing", GINT_TO_POINTER (1));
     gtk_window_destroy (popup);
   }
 
@@ -67,17 +99,6 @@ identity_auth_flow_complete (IdentityAuthFlow *flow,
     GtkWindow *window = g_steal_pointer (&flow->window);
     gtk_window_destroy (window);
   }
-}
-
-static void
-identity_auth_flow_free (gpointer data)
-{
-  IdentityAuthFlow *flow = data;
-
-  g_clear_object (&flow->task);
-  g_slist_free (flow->popup_windows);
-  g_free (flow->redirect_prefix);
-  g_free (flow);
 }
 
 static void
@@ -113,6 +134,9 @@ on_auth_view_decide_policy (WebKitWebView            *web_view,
   WebKitNavigationAction *navigation_action;
   WebKitURIRequest *request;
   const char *uri;
+
+  if (flow->finished)
+    return FALSE;
 
   if (decision_type != WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION &&
       decision_type != WEBKIT_POLICY_DECISION_TYPE_NEW_WINDOW_ACTION)
@@ -161,6 +185,12 @@ on_auth_popup_close (WebKitWebView *web_view,
 {
   GtkWindow *popup = user_data;
 
+  /* The "close" signal can be emitted more than once while the window is
+   * being destroyed (e.g. a second window.close() call from JS). */
+  if (g_object_get_data (G_OBJECT (web_view), "ephy-auth-popup-closing"))
+    return TRUE;
+  g_object_set_data (G_OBJECT (web_view), "ephy-auth-popup-closing", GINT_TO_POINTER (1));
+
   gtk_window_destroy (popup);
   return TRUE;
 }
@@ -179,6 +209,9 @@ on_auth_view_create (WebKitWebView          *web_view,
   WebKitWebView *popup_view;
   GtkWindow *popup;
 
+  if (flow->finished)
+    return NULL;
+
   popup_view = WEBKIT_WEB_VIEW (g_object_new (WEBKIT_TYPE_WEB_VIEW,
                                               "related-view", web_view,
                                               "settings", ephy_embed_prefs_get_settings (),
@@ -192,6 +225,8 @@ on_auth_view_create (WebKitWebView          *web_view,
   gtk_window_set_child (popup, GTK_WIDGET (popup_view));
 
   flow->popup_windows = g_slist_prepend (flow->popup_windows, popup);
+  identity_auth_flow_attach (flow, G_OBJECT (popup));
+  identity_auth_flow_attach (flow, G_OBJECT (popup_view));
   g_signal_connect (popup, "destroy", G_CALLBACK (on_auth_popup_destroy), flow);
   g_signal_connect (popup_view, "close", G_CALLBACK (on_auth_popup_close), popup);
   g_signal_connect (popup_view, "create", G_CALLBACK (on_auth_view_create), flow);
@@ -274,6 +309,7 @@ identity_handler_launch_web_auth_flow (EphyWebExtensionSender *sender,
   redirect_prefix = ephy_web_extension_get_redirect_url (sender->extension, NULL);
 
   flow = g_new0 (IdentityAuthFlow, 1);
+  flow->ref_count = 1;
   flow->task = g_object_ref (task);
   flow->redirect_prefix = g_steal_pointer (&redirect_prefix);
   flow->interactive = interactive;
@@ -309,8 +345,8 @@ identity_handler_launch_web_auth_flow (EphyWebExtensionSender *sender,
   }
   gtk_window_set_child (window, web_view);
 
-  g_object_set_data_full (G_OBJECT (window), "ephy-identity-auth-flow",
-                          flow, identity_auth_flow_free);
+  identity_auth_flow_attach (flow, G_OBJECT (window));
+  identity_auth_flow_attach (flow, G_OBJECT (web_view));
   g_signal_connect (window, "destroy", G_CALLBACK (on_auth_window_destroy), flow);
   g_signal_connect (window, "close-request", G_CALLBACK (on_auth_window_close_request), flow);
   g_signal_connect (web_view, "create", G_CALLBACK (on_auth_view_create), flow);
@@ -321,6 +357,7 @@ identity_handler_launch_web_auth_flow (EphyWebExtensionSender *sender,
     gtk_window_present (window);
 
   webkit_web_view_load_uri (WEBKIT_WEB_VIEW (web_view), url);
+  identity_auth_flow_unref (flow);
 }
 
 static EphyWebExtensionApiHandler identity_async_handlers[] = {
