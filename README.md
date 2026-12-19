@@ -62,6 +62,14 @@ individual, mostly one-feature-per-commit changes):
   (for example `~/.config/epiphany/managed-storage/kdbx-keychain@nix-dev.link.json`).
   Missing or invalid files yield an empty storage area. Writes fail with
   "Managed storage is read-only".
+* **`identity`** — `browser.identity.getRedirectURL()` is implemented
+  synchronously in the web process
+  (`embed/web-process-extension/ephy-webextension-common.c`) using the
+  Firefox-compatible `https://<sha1(gecko.id)>.extensions.allizom.org/<path>`
+  scheme (shared helper in `lib/ephy-webextension-utils.c`).
+  `launchWebAuthFlow()` opens an in-app auth window, intercepts the redirect
+  to the extension's redirect URL, honors `interactive: false` and requires
+  the `identity` manifest permission.
 * **Extension policies** — `<config dir>/policies.json` (usually
   `~/.config/epiphany/policies.json`) is read at startup using the Firefox
   Enterprise Policies shape (`ExtensionSettings`). Extensions configured with
@@ -96,7 +104,7 @@ Prose documentation and issue trackers are used only as supplementary context
 and are explicitly marked where they are stale.
 
 1. **This fork's source tree** (primary evidence), at commit
-   [`bf74e26ea05f0f6420574d901ec3146185d29bff`](https://github.com/Jannis789/epiphany-webextension/commit/bf74e26ea05f0f6420574d901ec3146185d29bff),
+   [`d4630f0f5`](https://github.com/Jannis789/epiphany-webextension/commit/d4630f0f5),
    compared against its upstream base commit
    [`5496b77897c8415030d7cf5951b0ee2c94fe9419`](https://gitlab.gnome.org/GNOME/epiphany/-/commit/5496b77897c8415030d7cf5951b0ee2c94fe9419):
    * `src/webextension/ephy-web-extension-manager.c` — `api_handlers[]` is the
@@ -157,15 +165,16 @@ and are explicitly marked where they are stale.
 
 ### Gaps relevant to the two target extensions
 
-- [ ] **`chrome.identity` — `getRedirectURL()`, `launchWebAuthFlow()`** —
-  **Not implemented.** No `api/identity.c`, no `browser.identity` object in JS,
-  no `identity` entry in `api_handlers[]`. KDBX Keychain cannot start Dropbox
-  OAuth or re-authorize; reading `chrome.identity.getRedirectURL('dropbox')`
-  throws.
-  *Sources:* fork source (no `api/identity.c`, no `identity` entry in
-  `api_handlers[]`, no `browser.identity` in the JS files); KDBX Keychain
-  `manifest.json` permission `identity` and `oauth.ts`
-  (`dropboxRedirectUri`, `launchWebAuthFlow`); MDN
+- [x] **`chrome.identity` — `getRedirectURL()`, `launchWebAuthFlow()`** —
+  **Implemented.** Synchronous `getRedirectURL()` in
+  `embed/web-process-extension/ephy-webextension-common.c` (shared SHA-1
+  helper in `lib/ephy-webextension-utils.c`), async `launchWebAuthFlow()` in
+  `src/webextension/api/identity.c` with an in-app auth window, redirect-prefix
+  interception, `interactive: false` early abort and `identity` permission
+  check. KDBX Keychain can derive its redirect URI and start Dropbox OAuth.
+  *Sources:* fork source (`api/identity.c`, `api_handlers[]` entry,
+  `webextensions.js`); KDBX Keychain `manifest.json` permission `identity` and
+  `oauth.ts` (`dropboxRedirectUri`, `launchWebAuthFlow`); MDN
   [`identity`](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/identity),
   [`identity.getRedirectURL()`](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/identity/getRedirectURL),
   [`identity.launchWebAuthFlow()`](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/identity/launchWebAuthFlow).
@@ -211,10 +220,10 @@ and are explicitly marked where they are stale.
 ### General WebExtensions gaps
 
 - [ ] **API namespaces without any C handler.** `api_handlers[]` dispatches only
-  13 namespaces: `alarms`, `browserAction` (plus the fork's `action` alias),
-  `commands`, `cookies`, `downloads`, `menus`, `notifications`, `pageAction`,
-  `runtime`, `storage`, `tabs`, `webRequest` and `windows`. Calls to any other
-  namespace implemented on MDN — e.g. `bookmarks`, `history`, `identity`,
+  14 namespaces: `alarms`, `browserAction` (plus the fork's `action` alias),
+  `commands`, `cookies`, `downloads`, `identity`, `menus`, `notifications`,
+  `pageAction`, `runtime`, `storage`, `tabs`, `webRequest` and `windows`. Calls
+  to any other namespace implemented on MDN — e.g. `bookmarks`, `history`,
   `permissions`, `scripting`, `sessions`, `declarativeNetRequest` — return
   `Not Implemented`. The stale upstream tracker also marks most of them ❌.
 - [ ] **Declared in JavaScript but missing in C.** `permissions.*` (the whole
@@ -270,10 +279,10 @@ parameters are not counted. Manifest V2 and Manifest V3 spellings that BCD
 lists separately (`browserAction`/`action`, `userScripts_legacy`/`userScripts`)
 are counted separately, like BCD does.
 
-**Result: 109 of 508 members are implemented (21.5 %), 51 are stubs
-(10.0 %) and 348 are missing (68.5 %). 17 of 53 namespaces (32.1 %) have at
+**Result: 111 of 508 members are implemented (21.9 %), 51 are stubs
+(10.0 %) and 346 are missing (68.1 %). 18 of 53 namespaces (34.0 %) have at
 least one implemented member.** If the MV2/MV3 alias pairs are folded into
-one spelling each, the result is 106 of 488 (21.7 %). "Implemented" means a
+one spelling each, the result is 108 of 490 (22.0 %). "Implemented" means a
 real C handler or real JavaScript implementation; "stub" means declared in
 JavaScript but failing with `Not Implemented`, backed by an explicit no-op
 handler, or an event that is registered but never dispatched.
@@ -288,6 +297,7 @@ handler, or an event that is registered but never dispatched.
 | `downloads` | 16 | 11 | 3 | 2 |
 | `extension` | 12 | 4 | 0 | 8 |
 | `i18n` | 6 | 2 | 0 | 4 |
+| `identity` | 2 | 2 | 0 | 0 |
 | `menus` | 10 | 4 | 1 | 5 |
 | `notifications` | 8 | 6 | 2 | 0 |
 | `pageAction` | 10 | 6 | 0 | 4 |
@@ -298,15 +308,15 @@ handler, or an event that is registered but never dispatched.
 | `webNavigation` | 11 | 1 | 7 | 3 |
 | `webRequest` | 12 | 2 | 8 | 2 |
 | `windows` | 11 | 8 | 2 | 1 |
-| 35 further namespaces | 236 | 0 | 0 | 236 |
-| **Total** | **508** | **109** | **51** | **348** |
+| 34 further namespaces | 234 | 0 | 0 | 234 |
+| **Total** | **508** | **111** | **51** | **346** |
 
 Caveats:
 
-* 236 of the 348 missing members belong to the 35 namespaces with no coverage
+* 234 of the 346 missing members belong to the 34 namespaces with no coverage
   at all (`bookmarks`, `history`, `contextualIdentities`, `declarativeNetRequest`,
   `browserSettings`, `devtools`, `proxy`, `sidebarAction`, `tabGroups`,
-  `sessions`, `identity`, `scripting`, …). Several of these are Firefox- or
+  `sessions`, `scripting`, …). Several of these are Firefox- or
   Chrome-specific and out of scope for this fork.
 * The percentage measures the breadth of the API surface, not the quality of
   the implemented parts: some implemented handlers (e.g. `cookies`) only
