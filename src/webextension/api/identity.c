@@ -21,6 +21,7 @@
 #include "identity.h"
 
 #include "api-utils.h"
+#include "ephy-embed-prefs.h"
 #include "ephy-embed-shell.h"
 #include "ephy-shell.h"
 #include "ephy-web-extension.h"
@@ -215,9 +216,26 @@ identity_handler_launch_web_auth_flow (EphyWebExtensionSender *sender,
   gtk_window_set_title (window, _("Sign in"));
   gtk_window_set_default_size (window, 600, 720);
 
-  web_view = g_object_new (WEBKIT_TYPE_WEB_VIEW,
-                           "web-context", ephy_embed_shell_get_web_context (ephy_embed_shell_get_default ()),
-                           NULL);
+  /* Use a dedicated web context and ephemeral network session, like the
+   * Firefox Sync dialog: the embed shell's web context carries Epiphany's
+   * web process extensions, and sharing it leaves this plain view stuck on a
+   * blank page once the main resource has committed. */
+  {
+    EphyEmbedShell *embed_shell = ephy_embed_shell_get_default ();
+    WebKitWebContext *embed_context = ephy_embed_shell_get_web_context (embed_shell);
+    WebKitWebContext *auth_context = webkit_web_context_new ();
+    WebKitNetworkSession *auth_session = webkit_network_session_new_ephemeral ();
+
+    webkit_web_context_set_preferred_languages (auth_context,
+                                                g_object_get_data (G_OBJECT (embed_context), "preferred-languages"));
+    web_view = g_object_new (WEBKIT_TYPE_WEB_VIEW,
+                             "web-context", auth_context,
+                             "network-session", auth_session,
+                             "settings", ephy_embed_prefs_get_settings (),
+                             NULL);
+    g_object_unref (auth_session);
+    g_object_unref (auth_context);
+  }
   gtk_window_set_child (window, web_view);
 
   g_object_set_data_full (G_OBJECT (window), "ephy-identity-auth-flow",
