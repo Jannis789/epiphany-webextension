@@ -29,6 +29,7 @@
 typedef struct {
   GTask *task;
   GtkWindow *window;
+  GSList *popup_windows;
   char *redirect_prefix;
   gboolean interactive;
   gboolean finished;
@@ -56,6 +57,12 @@ identity_auth_flow_complete (IdentityAuthFlow *flow,
 
   g_clear_object (&flow->task);
 
+  while (flow->popup_windows) {
+    GtkWindow *popup = flow->popup_windows->data;
+    flow->popup_windows = g_slist_remove (flow->popup_windows, popup);
+    gtk_window_destroy (popup);
+  }
+
   if (flow->window) {
     GtkWindow *window = g_steal_pointer (&flow->window);
     gtk_window_destroy (window);
@@ -68,6 +75,7 @@ identity_auth_flow_free (gpointer data)
   IdentityAuthFlow *flow = data;
 
   g_clear_object (&flow->task);
+  g_slist_free (flow->popup_windows);
   g_free (flow->redirect_prefix);
   g_free (flow);
 }
@@ -115,11 +123,6 @@ on_auth_view_decide_policy (WebKitWebView            *web_view,
   request = webkit_navigation_action_get_request (navigation_action);
   uri = webkit_uri_request_get_uri (request);
 
-  if (decision_type == WEBKIT_POLICY_DECISION_TYPE_NEW_WINDOW_ACTION) {
-    webkit_policy_decision_ignore (decision);
-    return TRUE;
-  }
-
   if (uri && g_str_has_prefix (uri, flow->redirect_prefix)) {
     g_autofree char *result_uri = g_strdup (uri);
     webkit_policy_decision_ignore (decision);
@@ -130,12 +133,74 @@ on_auth_view_decide_policy (WebKitWebView            *web_view,
   if (uri) {
     const char *scheme = g_uri_peek_scheme (uri);
 
-    if (g_strcmp0 (scheme, "https") == 0 || g_strcmp0 (scheme, "http") == 0)
+    if (scheme &&
+        (g_strcmp0 (scheme, "https") == 0 ||
+         g_strcmp0 (scheme, "http") == 0 ||
+         g_strcmp0 (scheme, "about") == 0 ||
+         g_strcmp0 (scheme, "data") == 0 ||
+         g_strcmp0 (scheme, "blob") == 0))
       return FALSE;
   }
 
   webkit_policy_decision_ignore (decision);
   return TRUE;
+}
+
+static void
+on_auth_popup_destroy (GtkWidget *widget,
+                       gpointer   user_data)
+{
+  IdentityAuthFlow *flow = user_data;
+
+  flow->popup_windows = g_slist_remove (flow->popup_windows, widget);
+}
+
+static gboolean
+on_auth_popup_close (WebKitWebView *web_view,
+                     gpointer       user_data)
+{
+  GtkWindow *popup = user_data;
+
+  gtk_window_destroy (popup);
+  return TRUE;
+}
+
+static void
+on_auth_view_load_changed (WebKitWebView   *web_view,
+                           WebKitLoadEvent  load_event,
+                           gpointer         user_data);
+
+static WebKitWebView *
+on_auth_view_create (WebKitWebView          *web_view,
+                     WebKitNavigationAction *navigation_action,
+                     gpointer                user_data)
+{
+  IdentityAuthFlow *flow = user_data;
+  WebKitWebView *popup_view;
+  GtkWindow *popup;
+
+  popup_view = WEBKIT_WEB_VIEW (g_object_new (WEBKIT_TYPE_WEB_VIEW,
+                                              "related-view", web_view,
+                                              "settings", ephy_embed_prefs_get_settings (),
+                                              NULL));
+
+  popup = GTK_WINDOW (gtk_window_new ());
+  gtk_window_set_transient_for (popup, flow->window);
+  gtk_window_set_destroy_with_parent (popup, TRUE);
+  gtk_window_set_title (popup, _("Sign in"));
+  gtk_window_set_default_size (popup, 600, 720);
+  gtk_window_set_child (popup, GTK_WIDGET (popup_view));
+
+  flow->popup_windows = g_slist_prepend (flow->popup_windows, popup);
+  g_signal_connect (popup, "destroy", G_CALLBACK (on_auth_popup_destroy), flow);
+  g_signal_connect (popup_view, "close", G_CALLBACK (on_auth_popup_close), popup);
+  g_signal_connect (popup_view, "create", G_CALLBACK (on_auth_view_create), flow);
+  g_signal_connect (popup_view, "decide-policy", G_CALLBACK (on_auth_view_decide_policy), flow);
+  g_signal_connect (popup_view, "load-changed", G_CALLBACK (on_auth_view_load_changed), flow);
+
+  gtk_window_present (popup);
+
+  return popup_view;
 }
 
 static void
@@ -146,11 +211,17 @@ on_auth_view_load_changed (WebKitWebView   *web_view,
   IdentityAuthFlow *flow = user_data;
   const char *uri;
 
-  if (flow->finished || flow->interactive || load_event != WEBKIT_LOAD_FINISHED)
+  if (flow->finished)
     return;
 
   uri = webkit_web_view_get_uri (web_view);
-  if (uri && g_str_has_prefix (uri, flow->redirect_prefix))
+  if (uri && g_str_has_prefix (uri, flow->redirect_prefix)) {
+    g_autofree char *result_uri = g_strdup (uri);
+    identity_auth_flow_complete (flow, result_uri, NULL);
+    return;
+  }
+
+  if (flow->interactive || load_event != WEBKIT_LOAD_FINISHED)
     return;
 
   /* Non-interactive flow reached a page that needs user interaction
@@ -242,6 +313,7 @@ identity_handler_launch_web_auth_flow (EphyWebExtensionSender *sender,
                           flow, identity_auth_flow_free);
   g_signal_connect (window, "destroy", G_CALLBACK (on_auth_window_destroy), flow);
   g_signal_connect (window, "close-request", G_CALLBACK (on_auth_window_close_request), flow);
+  g_signal_connect (web_view, "create", G_CALLBACK (on_auth_view_create), flow);
   g_signal_connect (web_view, "decide-policy", G_CALLBACK (on_auth_view_decide_policy), flow);
   g_signal_connect (web_view, "load-changed", G_CALLBACK (on_auth_view_load_changed), flow);
 
