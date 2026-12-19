@@ -25,6 +25,37 @@
 #include "ephy-embed-shell.h"
 #include "ephy-shell.h"
 #include "ephy-web-extension.h"
+#include <stdarg.h>
+#include <stdio.h>
+#include <unistd.h>
+
+static void
+auth_debug_log (const char *format,
+                ...) G_GNUC_PRINTF (1, 2);
+
+static void
+auth_debug_log (const char *format,
+                ...)
+{
+  va_list args;
+  g_autofree char *message = NULL;
+  g_autofree char *timestamp = NULL;
+  g_autoptr (GDateTime) now = NULL;
+  FILE *file;
+
+  va_start (args, format);
+  message = g_strdup_vprintf (format, args);
+  va_end (args);
+
+  now = g_date_time_new_now_local ();
+  timestamp = g_date_time_format (now, "%H:%M:%S.%f");
+
+  file = fopen ("/tmp/ephy-auth-debug.log", "a");
+  if (!file)
+    return;
+  fprintf (file, "%s [%d] %s\n", timestamp, (int)getpid (), message);
+  fclose (file);
+}
 
 typedef struct {
   GTask *task;
@@ -56,6 +87,9 @@ identity_auth_flow_complete (IdentityAuthFlow *flow,
   }
 
   g_clear_object (&flow->task);
+
+  auth_debug_log ("COMPLETE result=%s error=%s", result_uri ? result_uri : "(null)",
+                  error_message ? error_message : "(null)");
 
   while (flow->popup_windows) {
     GtkWindow *popup = flow->popup_windows->data;
@@ -96,6 +130,7 @@ on_auth_window_close_request (GtkWindow *window,
 {
   IdentityAuthFlow *flow = user_data;
 
+  auth_debug_log ("WINDOW CLOSE REQUEST flow=%p", flow);
   /* The window is already being closed; don't destroy it again. */
   flow->window = NULL;
   identity_auth_flow_complete (flow, NULL, "The user did not approve access.");
@@ -122,6 +157,13 @@ on_auth_view_decide_policy (WebKitWebView            *web_view,
   navigation_action = webkit_navigation_policy_decision_get_navigation_action (navigation_decision);
   request = webkit_navigation_action_get_request (navigation_action);
   uri = webkit_uri_request_get_uri (request);
+
+  {
+    GtkWidget *main_child = flow->window ? gtk_window_get_child (flow->window) : NULL;
+    const char *kind = (main_child && GTK_WIDGET (web_view) == main_child) ? "main" : "popup";
+    auth_debug_log ("DECIDE %s:%p type=%d uri=%s", kind, web_view, decision_type,
+                    uri ? uri : "(null)");
+  }
 
   if (uri && g_str_has_prefix (uri, flow->redirect_prefix)) {
     g_autofree char *result_uri = g_strdup (uri);
@@ -161,8 +203,61 @@ on_auth_popup_close (WebKitWebView *web_view,
 {
   GtkWindow *popup = user_data;
 
+  auth_debug_log ("POPUP CLOSE view:%p", web_view);
   gtk_window_destroy (popup);
   return TRUE;
+}
+
+typedef struct {
+  WebKitWebView *view;
+  char *label;
+} AuthDump;
+
+static void
+auth_dump_done (GObject      *source_object,
+                GAsyncResult *result,
+                gpointer      user_data)
+{
+  AuthDump *dump = user_data;
+  g_autoptr (GError) error = NULL;
+  g_autoptr (JSCValue) value = webkit_web_view_evaluate_javascript_finish (WEBKIT_WEB_VIEW (source_object), result, &error);
+
+  if (!value)
+    auth_debug_log ("DUMP %s failed: %s", dump->label, error ? error->message : "?");
+  else {
+    g_autofree char *str = jsc_value_to_string (value);
+    auth_debug_log ("DUMP %s %s", dump->label, str);
+  }
+  g_free (dump->label);
+  g_object_unref (dump->view);
+  g_free (dump);
+}
+
+static gboolean
+auth_dump_cb (gpointer data)
+{
+  AuthDump *dump = data;
+
+  webkit_web_view_evaluate_javascript (dump->view,
+    "JSON.stringify({href: location.href, title: document.title,"
+    " opener: !!window.opener,"
+    " openerHref: (() => { try { return window.opener ? window.opener.location.href : 'none'; } catch (e) { return 'cross-origin'; } })(),"
+    " body: (document.body ? document.body.innerText.replace(/\\s+/g, ' ').slice(0, 400) : '')})",
+    -1, NULL, NULL, NULL, auth_dump_done, dump);
+  return G_SOURCE_REMOVE;
+}
+
+static void
+auth_schedule_dump (IdentityAuthFlow *flow,
+                    WebKitWebView    *web_view)
+{
+  GtkWidget *main_child = flow->window ? gtk_window_get_child (flow->window) : NULL;
+  const char *kind = (main_child && GTK_WIDGET (web_view) == main_child) ? "main" : "popup";
+  AuthDump *dump = g_new0 (AuthDump, 1);
+
+  dump->view = g_object_ref (web_view);
+  dump->label = g_strdup_printf ("%s:%p", kind, web_view);
+  g_timeout_add (700, auth_dump_cb, dump);
 }
 
 static void
@@ -178,6 +273,15 @@ on_auth_view_create (WebKitWebView          *web_view,
   IdentityAuthFlow *flow = user_data;
   WebKitWebView *popup_view;
   GtkWindow *popup;
+  WebKitURIRequest *request;
+  const char *requested_uri;
+  GtkWidget *main_child = flow->window ? gtk_window_get_child (flow->window) : NULL;
+  const char *kind = (main_child && GTK_WIDGET (web_view) == main_child) ? "main" : "popup";
+
+  request = webkit_navigation_action_get_request (navigation_action);
+  requested_uri = request ? webkit_uri_request_get_uri (request) : NULL;
+  auth_debug_log ("CREATE from %s:%p uri=%s", kind, web_view,
+                  requested_uri ? requested_uri : "(null)");
 
   popup_view = WEBKIT_WEB_VIEW (g_object_new (WEBKIT_TYPE_WEB_VIEW,
                                               "related-view", web_view,
@@ -215,11 +319,21 @@ on_auth_view_load_changed (WebKitWebView   *web_view,
     return;
 
   uri = webkit_web_view_get_uri (web_view);
+  {
+    GtkWidget *main_child = flow->window ? gtk_window_get_child (flow->window) : NULL;
+    const char *kind = (main_child && GTK_WIDGET (web_view) == main_child) ? "main" : "popup";
+    auth_debug_log ("LOAD %s:%p event=%d uri=%s", kind, web_view, load_event,
+                    uri ? uri : "(null)");
+  }
+
   if (uri && g_str_has_prefix (uri, flow->redirect_prefix)) {
     g_autofree char *result_uri = g_strdup (uri);
     identity_auth_flow_complete (flow, result_uri, NULL);
     return;
   }
+
+  if (load_event == WEBKIT_LOAD_FINISHED)
+    auth_schedule_dump (flow, web_view);
 
   if (flow->interactive || load_event != WEBKIT_LOAD_FINISHED)
     return;
@@ -277,6 +391,9 @@ identity_handler_launch_web_auth_flow (EphyWebExtensionSender *sender,
   flow->task = g_object_ref (task);
   flow->redirect_prefix = g_steal_pointer (&redirect_prefix);
   flow->interactive = interactive;
+
+  auth_debug_log ("START url=%s interactive=%d redirect_prefix=%s",
+                  url, interactive, flow->redirect_prefix);
 
   window = GTK_WINDOW (gtk_window_new ());
   flow->window = window;
