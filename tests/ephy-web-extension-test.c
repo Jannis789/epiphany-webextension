@@ -27,6 +27,7 @@
 #include "ephy-file-helpers.h"
 #include "ephy-web-extension-policy.h"
 #include "ephy-web-extension.h"
+#include "ephy-webextension-utils.h"
 
 static const struct {
   const char *before;
@@ -521,6 +522,53 @@ test_ephy_policy_invalid_json (void)
   g_assert_cmpint (g_rmdir (dir), ==, 0);
 }
 
+static void
+test_ephy_identity_manifest_identity_base (void)
+{
+  g_autofree char *base = NULL;
+
+  base = ephy_webextension_manifest_get_identity_base (
+    "{\"name\": \"fallback-name\", \"browser_specific_settings\": {\"gecko\": {\"id\": \"kdbx-keychain@nix-dev.link\"}}}",
+    "guid");
+  g_assert_cmpstr (base, ==, "kdbx-keychain@nix-dev.link");
+
+  g_free (base);
+  base = ephy_webextension_manifest_get_identity_base (
+    "{\"name\": \"fallback-name\", \"applications\": {\"gecko\": {\"id\": \"mv2@example.org\"}}}",
+    "guid");
+  g_assert_cmpstr (base, ==, "mv2@example.org");
+
+  g_free (base);
+  base = ephy_webextension_manifest_get_identity_base (
+    "{\"name\": \"fallback-name\"}", "guid");
+  g_assert_cmpstr (base, ==, "fallback-name");
+
+  g_free (base);
+  base = ephy_webextension_manifest_get_identity_base ("not json", "guid");
+  g_assert_cmpstr (base, ==, "guid");
+
+  g_free (base);
+  base = ephy_webextension_manifest_get_identity_base (NULL, "guid");
+  g_assert_cmpstr (base, ==, "guid");
+}
+
+static void
+test_ephy_identity_redirect_url_utils (void)
+{
+  g_autofree char *url = NULL;
+
+  url = ephy_webextension_get_redirect_url ("kdbx-keychain@nix-dev.link", "dropbox");
+  g_assert_cmpstr (url, ==, "https://4f24281bc0d1f998f9bc7aaf194f1b6713c641df.extensions.allizom.org/dropbox");
+  g_clear_pointer (&url, g_free);
+
+  url = ephy_webextension_get_redirect_url ("kdbx-keychain@nix-dev.link", "/dropbox");
+  g_assert_cmpstr (url, ==, "https://4f24281bc0d1f998f9bc7aaf194f1b6713c641df.extensions.allizom.org/dropbox");
+  g_clear_pointer (&url, g_free);
+
+  url = ephy_webextension_get_redirect_url ("kdbx-keychain@nix-dev.link", NULL);
+  g_assert_cmpstr (url, ==, "https://4f24281bc0d1f998f9bc7aaf194f1b6713c641df.extensions.allizom.org/");
+}
+
 int
 main (int   argc,
       char *argv[])
@@ -548,6 +596,8 @@ main (int   argc,
   g_test_add_func ("/lib/ephy-web-extension/identity/redirect-url-leading-slash", test_ephy_identity_redirect_url_leading_slash);
   g_test_add_func ("/lib/ephy-web-extension/identity/redirect-url-fallback", test_ephy_identity_redirect_url_fallback);
   g_test_add_func ("/lib/ephy-web-extension/identity/redirect-url-applications", test_ephy_identity_redirect_url_applications);
+  g_test_add_func ("/lib/ephy-web-extension/identity/manifest-identity-base", test_ephy_identity_manifest_identity_base);
+  g_test_add_func ("/lib/ephy-web-extension/identity/redirect-url-utils", test_ephy_identity_redirect_url_utils);
   g_test_add_func ("/lib/ephy-web-extension/rule_matches_uri", test_ephy_rule_matches_uri);
   g_test_add_func ("/lib/ephy-web-extension/policy/force-installed", test_ephy_policy_force_installed);
   g_test_add_func ("/lib/ephy-web-extension/policy/missing-file", test_ephy_policy_missing_file);

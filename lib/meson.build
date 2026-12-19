@@ -44,6 +44,7 @@ libephymisc_sources = [
   'ephy-uri-helpers.c',
   'ephy-user-agent.c',
   'ephy-web-app-utils.c',
+  'ephy-webextension-utils.c',
   'ephy-zoom.c',
   'history/ephy-history-service.c',
   'history/ephy-history-service-hosts-table.c',
