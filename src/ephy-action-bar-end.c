@@ -147,7 +147,10 @@ show_browser_action_popup (EphyActionBarEnd  *action_bar_end,
 {
   EphyWebExtensionManager *manager = ephy_web_extension_manager_get_default ();
   EphyWebExtension *web_extension = ephy_browser_action_get_web_extension (action);
-  GtkWidget *popup_view = ephy_web_extension_manager_create_browser_popup (manager, web_extension);
+  GtkWidget *popup_view;
+
+  remove_popup_webview (action_bar_end);
+  popup_view = ephy_web_extension_manager_create_browser_popup (manager, web_extension);
 
   gtk_box_append (GTK_BOX (action_bar_end->browser_actions_popup_view_box), popup_view);
   action_bar_end->browser_action_popup_web_view = popup_view;
@@ -211,9 +214,13 @@ browser_action_popover_visible_changed_cb (GtkWidget        *popover,
   if (!gtk_widget_get_visible (popover)) {
     GtkStack *stack = GTK_STACK (action_bar_end->browser_actions_stack);
 
-    /* Reset to default state and destroy any open webview. */
+    /* Reset to default state. Keep the popup webview alive for now: opening a
+     * file chooser from the popup takes focus away, which dismisses the
+     * popover. If the webview were destroyed here, the pending
+     * WebKitFileChooserRequest would be cancelled and the page would never
+     * receive the selected file. It is destroyed on the next show, on the
+     * back button, or when the extension list changes. */
     gtk_stack_set_visible_child (stack, action_bar_end->browser_actions_scrolled_window);
-    remove_popup_webview (action_bar_end);
   }
 }
 
@@ -403,8 +410,10 @@ browser_actions_items_changed_cb (GListModel       *list,
   /* This handles an edge-case where if an extension is disabled while its popover is open the webview should be destroyed.
    * However in normal usage this shouldn't happen and with the GTK4 port the extension dialog is also modal.
    * So we just always manually close it instead of trying to track which extension popup is open. */
-  if (removed)
+  if (removed) {
+    remove_popup_webview (action_bar_end);
     gtk_menu_button_popdown (GTK_MENU_BUTTON (action_bar_end->browser_actions_button));
+  }
 }
 
 static void
