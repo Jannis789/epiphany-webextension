@@ -208,6 +208,42 @@ on_background_request_dispatch (GObject      *source,
 }
 
 gboolean
+ephy_web_extension_api_webrequest_handle_message (WebKitWebView     *web_view,
+                                                  WebKitUserMessage *message)
+{
+  const char *name = webkit_user_message_get_name (message);
+  const char *action;
+  const char *extension_guid;
+  const char *json_string;
+  guint64 frame_id;
+  GVariant *parameters;
+  g_autoptr (GError) error = NULL;
+  g_autoptr (JsonNode) json = NULL;
+  JsonArray *json_args;
+
+  if (!name || !g_str_has_prefix (name, "WebExtensions."))
+    return FALSE;
+
+  action = name + strlen ("WebExtensions.");
+  if (strcmp (action, "webRequest._beforeRequest") != 0)
+    return FALSE;
+
+  parameters = webkit_user_message_get_parameters (message);
+  g_assert (parameters && g_variant_is_of_type (parameters, G_VARIANT_TYPE ("(sts)")));
+  g_variant_get (parameters, "(&st&s)", &extension_guid, &frame_id, &json_string);
+  json = json_from_string (json_string, &error);
+  if (!json || !JSON_NODE_HOLDS_ARRAY (json)) {
+    WebKitUserMessage *reply = webkit_user_message_new ("error", g_variant_new_string ("Invalid function arguments"));
+    webkit_user_message_send_reply (message, reply);
+    return TRUE;
+  }
+  json_args = json_node_get_array (json);
+  json_array_seal (json_args);
+
+  return ephy_web_extension_api_webrequest_page_message (web_view, message, action, json_args);
+}
+
+gboolean
 ephy_web_extension_api_webrequest_page_message (WebKitWebView     *web_view,
                                                 WebKitUserMessage *message,
                                                 const char        *action,

@@ -602,12 +602,60 @@ ephy_web_extension_manager_open_inspector (EphyWebExtensionManager *self,
 /**
  * Installs/Adds all web_extensions to new EphyWindow.
  */
+static gboolean
+webrequest_user_message_cb (WebKitWebView     *web_view,
+                            WebKitUserMessage *message,
+                            gpointer           user_data)
+{
+  return ephy_web_extension_api_webrequest_handle_message (web_view, message);
+}
+
+static void
+attach_webrequest_handler_to_webview (EphyWebView *web_view)
+{
+  if (g_object_get_data (G_OBJECT (web_view), "ephy-webrequest-handler"))
+    return;
+
+  g_object_set_data (G_OBJECT (web_view), "ephy-webrequest-handler", GINT_TO_POINTER (1));
+  g_signal_connect (web_view, "user-message-received",
+                    G_CALLBACK (webrequest_user_message_cb), NULL);
+}
+
+static void
+manager_page_attached_cb (AdwTabView *tab_view,
+                          AdwTabPage *page,
+                          gint        position,
+                          gpointer    user_data)
+{
+  GtkWidget *child = adw_tab_page_get_child (page);
+  EphyWebView *web_view = ephy_embed_get_web_view (EPHY_EMBED (child));
+
+  attach_webrequest_handler_to_webview (web_view);
+}
+
 void
 ephy_web_extension_manager_install_actions (EphyWebExtensionManager *self,
                                             EphyWindow              *window)
 {
+  EphyTabView *tab_view = ephy_window_get_tab_view (window);
+  AdwTabView *view = ephy_tab_view_get_tab_view (tab_view);
+
   for (guint i = 0; i < self->web_extensions->len; i++)
     ephy_web_extension_manager_add_web_extension_to_window (self, g_ptr_array_index (self->web_extensions, i), window);
+
+  /* Every web view must answer blocking webRequest messages, even when no
+   * extension is attached to it (e.g. incognito before/without extensions).
+   * Otherwise the web process waits for the full timeout on every request. */
+  for (int i = 0; i < adw_tab_view_get_n_pages (view); i++) {
+    AdwTabPage *page = adw_tab_view_get_nth_page (view, i);
+    GtkWidget *child = adw_tab_page_get_child (page);
+
+    attach_webrequest_handler_to_webview (ephy_embed_get_web_view (EPHY_EMBED (child)));
+  }
+  if (!g_object_get_data (G_OBJECT (view), "ephy-webrequest-page-attached")) {
+    g_object_set_data (G_OBJECT (view), "ephy-webrequest-page-attached", GINT_TO_POINTER (1));
+    g_signal_connect (view, "page-attached", G_CALLBACK (manager_page_attached_cb), NULL);
+  }
 }
 
 static void
@@ -1247,20 +1295,11 @@ content_scripts_handle_user_message (WebKitWebView     *web_view,
   action = name + strlen ("WebExtensions.");
 
   /* Network interception requests come from a web page (not from a content
-   * script) and have to be answered by all active extensions. */
-  if (strcmp (action, "webRequest._beforeRequest") == 0) {
-    parameters = webkit_user_message_get_parameters (message);
-    g_assert (parameters && g_variant_is_of_type (parameters, G_VARIANT_TYPE ("(sts)")));
-    g_variant_get (parameters, "(&st&s)", &extension_guid, &frame_id, &json_string);
-    json = json_from_string (json_string, &error);
-    if (!json || !JSON_NODE_HOLDS_ARRAY (json)) {
-      respond_with_error (message, "Invalid function arguments");
-      return TRUE;
-    }
-    json_args = json_node_get_array (json);
-    json_array_seal (json_args);
-    return ephy_web_extension_api_webrequest_page_message (web_view, message, action, json_args);
-  }
+   * script) and have to be answered by all active extensions. They are
+   * normally handled by the manager-level handler connected in
+   * install_actions(), which also works when no extension is attached. */
+  if (ephy_web_extension_api_webrequest_handle_message (web_view, message))
+    return TRUE;
 
   is_reply = strcmp (action, "runtime._sendMessageReply") == 0;
   is_send_message = strcmp (action, "runtime.sendMessage") == 0;

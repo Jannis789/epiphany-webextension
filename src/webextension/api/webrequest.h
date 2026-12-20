@@ -16,6 +16,9 @@ void ephy_web_extension_api_webrequest_handler (EphyWebExtensionSender *sender,
                                                 JsonArray              *args,
                                                 GTask                  *task);
 
+gboolean ephy_web_extension_api_webrequest_handle_message (WebKitWebView     *web_view,
+                                                           WebKitUserMessage *message);
+
 gboolean ephy_web_extension_api_webrequest_page_message (WebKitWebView     *web_view,
                                                          WebKitUserMessage *message,
                                                          const char        *action,
