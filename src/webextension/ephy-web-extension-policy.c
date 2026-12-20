@@ -100,6 +100,17 @@ ephy_web_extension_policy_load_default (void)
 {
   g_autofree char *path = g_build_filename (ephy_config_dir (), "policies.json", NULL);
 
+  /* In incognito and other private-profile modes ephy_config_dir() points to
+   * a throwaway temporary directory, but policies.json is administrator
+   * configuration that must still apply. Fall back to the default config
+   * directory when the profile's own config has no policy file. */
+  if (!g_file_test (path, G_FILE_TEST_EXISTS)) {
+    g_autofree char *default_path = g_build_filename (ephy_default_config_dir (), "policies.json", NULL);
+
+    if (g_file_test (default_path, G_FILE_TEST_EXISTS))
+      return ephy_web_extension_policy_load (g_steal_pointer (&default_path));
+  }
+
   return ephy_web_extension_policy_load (path);
 }
 
