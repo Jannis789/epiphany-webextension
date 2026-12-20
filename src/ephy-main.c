@@ -472,6 +472,7 @@ out:
   g_free (desktop_file_basename);
   g_free (profile_directory);
 
+  ephy_web_extension_api_webrequest_shutdown ();
   ephy_settings_shutdown ();
   ephy_file_helpers_shutdown ();
   xmlCleanupParser ();

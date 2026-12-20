@@ -689,7 +689,6 @@ reset_web_request_connection (void)
 static gboolean
 ensure_web_request_connection (void)
 {
-  g_autofree char *default_path = NULL;
   char line[256];
   const char *path;
   g_autoptr (GSocket) socket = NULL;
@@ -700,10 +699,13 @@ ensure_web_request_connection (void)
   if (web_request_connection && web_request_token)
     return TRUE;
 
+  /* The UI process advertises its per-instance socket path here. If it
+   * is missing we must not fall back to a shared path: another Epiphany
+   * instance might own it and never answer our requests. */
   path = g_getenv ("EPHY_WEBREQUEST_SOCKET");
   if (!path || !*path) {
-    default_path = g_build_filename (g_get_user_cache_dir (), "epiphany-webrequest.sock", NULL);
-    path = default_path;
+    g_debug ("WebRequest: no socket path exported by UI process, blocking disabled");
+    return FALSE;
   }
 
   address = g_unix_socket_address_new (path);

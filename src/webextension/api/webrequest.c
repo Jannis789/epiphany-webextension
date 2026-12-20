@@ -8,6 +8,7 @@
 #include <gio/gio.h>
 #include <gio/gunixsocketaddress.h>
 #include <glib/gstdio.h>
+#include <unistd.h>
 
 #include "ephy-embed-utils.h"
 #include "ephy-json-utils.h"
@@ -20,6 +21,7 @@
  * process receives a token on connect; the request message carries the
  * token so the reply can be written back to the right connection. */
 static GSocketListener *webrequest_listener;
+static char *webrequest_socket_path;
 static GHashTable *webrequest_clients;
 static guint next_client_token_id;
 
@@ -84,8 +86,13 @@ ephy_web_extension_api_webrequest_init (void)
     return;
 
   /* The WebKit sandbox hides XDG_RUNTIME_DIR, but bind-mounts the
-   * user cache dir read-write, so both sides can reach this socket. */
-  path = g_build_filename (g_get_user_cache_dir (), "epiphany-webrequest.sock", NULL);
+   * user cache dir read-write, so both sides can reach this socket.
+   * The path must be unique per UI process: multiple Epiphany
+   * instances (e.g. the browser plus an incognito window) share the
+   * same cache dir, and child processes inherit our environment, so
+   * a fixed name would let one instance steal another's listener. */
+  path = g_strdup_printf ("%s/epiphany-webrequest-%d.sock",
+                          g_get_user_cache_dir (), (int)getpid ());
   g_unlink (path);
 
   webrequest_listener = g_socket_listener_new ();
@@ -98,9 +105,26 @@ ephy_web_extension_api_webrequest_init (void)
     return;
   }
 
-  g_setenv ("EPHY_WEBREQUEST_SOCKET", path, TRUE);
+  webrequest_socket_path = g_steal_pointer (&path);
+  g_setenv ("EPHY_WEBREQUEST_SOCKET", webrequest_socket_path, TRUE);
   webrequest_clients = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_object_unref);
   g_socket_listener_accept_async (webrequest_listener, NULL, on_webrequest_client_connected, NULL);
+}
+
+void
+ephy_web_extension_api_webrequest_shutdown (void)
+{
+  if (webrequest_listener) {
+    g_socket_listener_close (webrequest_listener);
+    g_clear_object (&webrequest_listener);
+  }
+
+  g_clear_pointer (&webrequest_clients, g_hash_table_destroy);
+
+  if (webrequest_socket_path) {
+    g_unlink (webrequest_socket_path);
+    g_clear_pointer (&webrequest_socket_path, g_free);
+  }
 }
 
 static void

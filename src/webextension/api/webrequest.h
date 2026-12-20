@@ -9,6 +9,7 @@
 G_BEGIN_DECLS
 
 void ephy_web_extension_api_webrequest_init (void);
+void ephy_web_extension_api_webrequest_shutdown (void);
 
 void ephy_web_extension_api_webrequest_handler (EphyWebExtensionSender *sender,
                                                 const char             *method_name,
